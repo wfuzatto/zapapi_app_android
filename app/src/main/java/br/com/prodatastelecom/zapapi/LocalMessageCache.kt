@@ -172,7 +172,7 @@ class LocalMessageCache(context: Context) : SQLiteOpenHelper(
                     put("account_key", accountKey)
                     put("conversation_id", conversationId)
                     put("message_id", message.id)
-                    put("server_message_id", "")
+                    put("server_message_id", message.serverMessageId)
                     put("text", message.text)
                     put("direction", message.direction)
                     put("message_time", message.time)
@@ -296,6 +296,7 @@ class LocalMessageCache(context: Context) : SQLiteOpenHelper(
                     hasMedia = cursor.getInt(8) != 0,
                     mediaMime = cursor.getString(9),
                     mediaFilename = cursor.getString(10),
+                    serverMessageId = cursor.getString(11),
                     gifPlayback = cursor.getInt(13) != 0
                 )
             }

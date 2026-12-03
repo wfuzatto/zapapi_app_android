@@ -29,7 +29,7 @@ Veja `docs/BACKEND_CONTRACT.md` para os endpoints necessários e política de se
 O único endpoint aceito é `https://zapapi.inf.br/mobile-api/v1/`. A tela de configurações permite ajustar timeouts e diagnóstico, mas não alterar host, prefixo, rotas ou tenant. Configurações antigas que apontavam para outro host são removidas e a sessão/cache associado é invalidado antes de qualquer chamada.
 
 
-## Android 1.2.9 — ZapApi Messenger
+## Android 1.2.10 — ZapApi Messenger
 
 O APK de teste é compilado pelo GitHub Actions e pode ser instalado internamente. O endpoint permanece fixo em `https://zapapi.inf.br/mobile-api/v1/`. Configurar o Firebase é opcional para compilar; o backend precisa de infraestrutura FCM própria para enviar pushes.
 

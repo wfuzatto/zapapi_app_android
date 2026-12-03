@@ -509,7 +509,9 @@ private fun ChatScreen(chat: ChatSummary, api: PonteApi, lifecycle: Lifecycle,
                 api.cachePendingMessage(chat.id, pending)
                 val receipt = api.sendMedia(chat.id, uri, input.trim(),
                     pendingId.removePrefix("pending-"), requestedType)
-                api.attachPendingMessageId(chat.id, pendingId, receipt.id)
+                val correlationId = receipt.whatsappId.ifBlank { receipt.id }
+                api.attachPendingMessageId(chat.id, pendingId, correlationId)
+                messages = messages.map { if (it.id == pendingId) it.copy(serverMessageId = correlationId) else it }
                 pendingServerIds = pendingServerIds + (pendingId to receipt.id)
                 input = ""
                 error = null
@@ -557,20 +559,21 @@ private fun ChatScreen(chat: ChatSummary, api: PonteApi, lifecycle: Lifecycle,
         listState.scrollToItem(itemCount - 1)
     }
 
-    suspend fun mergeChangedMessages(changed: List<ChatMessage>, atBottom: Boolean) {
-        if (changed.isEmpty()) return
-        val pendingByServerId = pendingServerIds.entries.associate { it.value to it.key }
+    suspend fun mergeChangedMessages(
+        changed: List<ChatMessage>,
+        atBottom: Boolean,
+        reconciledPendingIds: Set<String> = emptySet()
+    ) {
+        if (changed.isEmpty() && reconciledPendingIds.isEmpty()) return
         val merged = messages.toMutableList()
         var stateChanged = false
         var addedNew = false
+        if (reconciledPendingIds.isNotEmpty()) {
+            merged.removeAll { it.isPending && it.id in reconciledPendingIds }
+            pendingServerIds = pendingServerIds - reconciledPendingIds
+            stateChanged = true
+        }
         changed.forEach { remote ->
-            val pendingLocalId = pendingByServerId[remote.id]
-            if (pendingLocalId != null) {
-                if (remote.status.equals("accepted", ignoreCase = true)) return@forEach
-                merged.removeAll { it.id == pendingLocalId }
-                pendingServerIds = pendingServerIds - pendingLocalId
-                stateChanged = true
-            }
             val existingIndex = merged.indexOfFirst { it.id == remote.id }
             if (existingIndex >= 0) {
                 if (merged[existingIndex] != remote) {
@@ -609,7 +612,9 @@ private fun ChatScreen(chat: ChatSummary, api: PonteApi, lifecycle: Lifecycle,
                     val hasCachedRemoteMessages = messages.any { !it.isPending }
                     if (firstFetch && !hasCachedRemoteMessages) {
                         val page = api.latestMessages(chat.id)
-                        val pending = messages.filter { it.isPending }
+                        val reconciledPendingIds = page.reconciledPendingIds
+                        val pending = messages.filter { it.isPending && it.id !in reconciledPendingIds }
+                        pendingServerIds = pendingServerIds - reconciledPendingIds
                         messages = (page.messages + pending).distinctBy { it.id }
                             .sortedBy { it.id.toLongOrNull() ?: Long.MAX_VALUE }
                         hasMoreOlder = page.hasMore
@@ -628,7 +633,7 @@ private fun ChatScreen(chat: ChatSummary, api: PonteApi, lifecycle: Lifecycle,
                             chat.id, afterId, statusIds, pendingServerIds.values.toSet()
                         )
                         sync.windowOpen?.let { windowOpen = it }
-                        mergeChangedMessages(sync.messages, atBottom)
+                        mergeChangedMessages(sync.messages, atBottom, sync.reconciledPendingIds)
                         if (firstFetch) scrollToLatest(messages.size)
                     }
                     firstFetch = false
@@ -730,7 +735,9 @@ private fun ChatScreen(chat: ChatSummary, api: PonteApi, lifecycle: Lifecycle,
                             try {
                                 api.cachePendingMessage(chat.id, pending)
                                 val receipt = api.send(chat.id, text)
-                                api.attachPendingMessageId(chat.id, pendingId, receipt.id)
+                                val correlationId = receipt.whatsappId.ifBlank { receipt.id }
+                                api.attachPendingMessageId(chat.id, pendingId, correlationId)
+                                messages = messages.map { if (it.id == pendingId) it.copy(serverMessageId = correlationId) else it }
                                 pendingServerIds = pendingServerIds + (pendingId to receipt.id)
                                 input = ""
                                 error = null
@@ -772,7 +779,9 @@ private fun ChatScreen(chat: ChatSummary, api: PonteApi, lifecycle: Lifecycle,
         try {
             api.cachePendingMessage(chat.id, pending)
             val receipt = api.sendTemplate(chat.id, template, bodyParameters, headerParameters)
-            api.attachPendingMessageId(chat.id, pendingId, receipt.id)
+            val correlationId = receipt.whatsappId.ifBlank { receipt.id }
+            api.attachPendingMessageId(chat.id, pendingId, correlationId)
+            messages = messages.map { if (it.id == pendingId) it.copy(serverMessageId = correlationId) else it }
             pendingServerIds = pendingServerIds + (pendingId to receipt.id)
             error = null
             scope.launch { scrollToLatest(messages.size) }

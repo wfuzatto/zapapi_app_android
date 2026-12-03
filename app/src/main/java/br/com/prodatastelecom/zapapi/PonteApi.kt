@@ -56,10 +56,15 @@ data class ChatMessage(
 data class MessagePage(
     val messages: List<ChatMessage>,
     val hasMore: Boolean,
-    val windowOpen: Boolean? = null
+    val windowOpen: Boolean? = null,
+    val reconciledPendingIds: Set<String> = emptySet()
 )
-data class MessageSync(val messages: List<ChatMessage>, val windowOpen: Boolean?)
-data class MessageSendReceipt(val id: String, val status: String)
+data class MessageSync(
+    val messages: List<ChatMessage>,
+    val windowOpen: Boolean?,
+    val reconciledPendingIds: Set<String> = emptySet()
+)
+data class MessageSendReceipt(val id: String, val status: String, val whatsappId: String = "")
 data class MessageTemplate(
     val name: String,
     val language: String,
@@ -354,7 +359,9 @@ class PonteApi(private val session: SecureSession, private val settings: ServerC
                     row.optString("gif_playback").equals("true", ignoreCase = true) ||
                     media?.optString("gif_playback")?.equals("true", ignoreCase = true) == true
                 ChatMessage(id, text, row.optString("direction"), row.optString("created_at"),
-                    row.optString("status"), type, hasMedia, mime, filename, gifPlayback = gifPlayback)
+                    row.optString("status"), type, hasMedia, mime, filename,
+                    serverMessageId = firstNonBlank(row, "whatsapp_id", "wa_message_id", "external_id", "wamid"),
+                    gifPlayback = gifPlayback)
             }
         }
 
@@ -364,13 +371,16 @@ class PonteApi(private val session: SecureSession, private val settings: ServerC
         key = stableMessageCacheKey()
         val raw = parseMessages(result.optJSONArray("data") ?: JSONArray())
         val pageMessages = raw.takeLast(LocalMessageCache.PAGE_SIZE)
+        val storedPending = messageCache.pending(key, conversationId)
+        val reconciledPendingIds = PendingMessageReconciliation.matchedPendingIds(storedPending, pageMessages)
+        reconciledPendingIds.forEach { messageCache.removePending(key, conversationId, it) }
         messageCache.save(key, conversationId, pageMessages)
         val serverHasMore = result.optBoolean("has_more", raw.size > LocalMessageCache.PAGE_SIZE)
         messageCache.setHasMore(key, conversationId, serverHasMore)
         val page = messageCache.latest(key, conversationId)
         val pending = messageCache.pending(key, conversationId)
         MessagePage((page.messages + pending).sortedBy { it.id.toLongOrNull() ?: Long.MAX_VALUE },
-            serverHasMore || page.hasMore, result.optBoolean("window_open", true))
+            serverHasMore || page.hasMore, result.optBoolean("window_open", true), reconciledPendingIds)
     }
 
     suspend fun olderMessages(conversationId: String, beforeId: String): MessagePage =
@@ -428,15 +438,11 @@ class PonteApi(private val session: SecureSession, private val settings: ServerC
             val id = it.id.toLongOrNull() ?: return@filter false
             id > after || it.id in include
         }
-        changed.forEach { message ->
-            val localPending = storedPending.firstOrNull { it.serverMessageId == message.id }
-            if (localPending != null && !message.status.equals("accepted", ignoreCase = true))
-                messageCache.removePending(key, conversationId, localPending.id)
-        }
-        messageCache.save(key, conversationId, changed.filterNot {
-            it.id in allPendingIds && it.status.equals("accepted", ignoreCase = true)
-        })
-        MessageSync(changed, result.optBoolean("window_open", true))
+        val reconciledPendingIds = PendingMessageReconciliation.matchedPendingIds(storedPending, changed)
+        reconciledPendingIds.forEach { messageCache.removePending(key, conversationId, it) }
+        // `accepted` is already a real backend row. Keeping it lets the chat replace its local spinner.
+        messageCache.save(key, conversationId, changed)
+        MessageSync(changed, result.optBoolean("window_open", true), reconciledPendingIds)
     }
 
     /** Baixa mídia de uma mensagem pelo endpoint móvel autenticado e guarda no cache privado do app. */
@@ -604,8 +610,13 @@ class PonteApi(private val session: SecureSession, private val settings: ServerC
     suspend fun send(conversationId: String, text: String): MessageSendReceipt {
         val id = URLEncoder.encode(conversationId, "UTF-8")
         val result = request(settings.load().sendPath.replace("{id}", id), "POST", JSONObject().put("text", text))
-        return MessageSendReceipt(result.optString("id").takeIf { it.isNotBlank() }
-            ?: throw ApiException(502, "A API não retornou o ID da mensagem."), result.optString("status"))
+        return MessageSendReceipt(
+            id = firstNonBlank(result, "id", "message_id", "local_message_id")
+                .takeIf { it.isNotBlank() }
+                ?: throw ApiException(502, "A API não retornou o ID da mensagem."),
+            status = result.optString("status"),
+            whatsappId = firstNonBlank(result, "whatsapp_id", "wa_message_id", "wamid")
+        )
     }
 
     /** Uploads the selected file to the tenant-scoped mobile backend; credentials stay server-side. */
@@ -695,7 +706,10 @@ class PonteApi(private val session: SecureSession, private val settings: ServerC
                     val id = result.optString("id").ifBlank { result.optString("message_id") }
                         .takeIf { it.matches(Regex("[1-9][0-9]{0,17}")) }
                         ?: throw ApiException(502, "A API não retornou o ID local da mensagem de mídia.")
-                    MessageSendReceipt(id, result.optString("status"))
+                    MessageSendReceipt(
+                        id, result.optString("status"),
+                        firstNonBlank(result, "whatsapp_id", "wa_message_id", "wamid")
+                    )
                 }
             } finally {
                 staged.delete()
@@ -735,8 +749,13 @@ class PonteApi(private val session: SecureSession, private val settings: ServerC
         val body = JSONObject().put("name", template.name).put("language", template.language)
             .put("parameters", JSONArray(bodyParameters)).put("header_parameters", JSONArray(headerParameters))
         val result = request(path, "POST", body)
-        return MessageSendReceipt(result.optString("id").takeIf { it.isNotBlank() }
-            ?: throw ApiException(502, "A API não retornou o ID da mensagem."), result.optString("status"))
+        return MessageSendReceipt(
+            id = firstNonBlank(result, "id", "message_id", "local_message_id")
+                .takeIf { it.isNotBlank() }
+                ?: throw ApiException(502, "A API não retornou o ID da mensagem."),
+            status = result.optString("status"),
+            whatsappId = firstNonBlank(result, "whatsapp_id", "wa_message_id", "wamid")
+        )
     }
 
     suspend fun registerDevice(fcmToken: String) {
