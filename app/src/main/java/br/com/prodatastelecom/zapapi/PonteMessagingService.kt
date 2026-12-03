@@ -7,6 +7,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.Person
+import androidx.core.graphics.drawable.IconCompat
 import androidx.core.content.ContextCompat
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
@@ -64,14 +66,61 @@ class PonteMessagingService : FirebaseMessagingService() {
         }
         val pendingIntent = PendingIntent.getActivity(this, tag.hashCode(), intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val appPerson = Person.Builder()
+            .setName("ZapApi Messenger")
+            .build()
+        val contactPerson = Person.Builder()
+            .setName(sender)
+            .setIcon(IconCompat.createWithResource(this, R.drawable.ic_ponte))
+            .build()
+        val timestamp = message.sentTime.takeIf { it > 0L } ?: System.currentTimeMillis()
+        val style = NotificationCompat.MessagingStyle(appPerson)
+            .addMessage(NotificationCompat.MessagingStyle.Message(preview, timestamp, contactPerson))
+        val replyIntent = Intent(this, PonteNotificationActionReceiver::class.java).apply {
+            action = PonteNotificationActionReceiver.ACTION_REPLY
+            putExtra(PonteNotificationActionReceiver.EXTRA_CONVERSATION_ID, conversationId)
+        }
+        val replyMutability = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S)
+            PendingIntent.FLAG_MUTABLE else 0
+        val replyPendingIntent = PendingIntent.getBroadcast(
+            this, tag.hashCode() xor 1, replyIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or replyMutability
+        )
+        val replyAction = NotificationCompat.Action.Builder(
+            android.R.drawable.ic_menu_send,
+            "Responder",
+            replyPendingIntent
+        ).addRemoteInput(
+            androidx.core.app.RemoteInput.Builder(PonteNotificationActionReceiver.KEY_REPLY_TEXT)
+                .setLabel("Mensagem")
+                .build()
+        ).setAllowGeneratedReplies(true).build()
+        val readIntent = Intent(this, PonteNotificationActionReceiver::class.java).apply {
+            action = PonteNotificationActionReceiver.ACTION_MARK_READ
+            putExtra(PonteNotificationActionReceiver.EXTRA_CONVERSATION_ID, conversationId)
+        }
+        val readPendingIntent = PendingIntent.getBroadcast(
+            this, tag.hashCode() xor 2, readIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val readAction = NotificationCompat.Action.Builder(
+            android.R.drawable.ic_menu_view,
+            "Marcar como lida",
+            readPendingIntent
+        ).build()
         val notification = NotificationCompat.Builder(this, MESSAGE_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_zapapi)
             .setColor(ContextCompat.getColor(this, android.R.color.holo_green_dark))
             .setContentTitle(sender)
             .setContentText(preview)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(preview))
+            .setStyle(style)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setWhen(timestamp)
+            .setShowWhen(true)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
+            .addAction(replyAction)
+            .addAction(readAction)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .build()
         prefs.edit().putLong(notifiedKey, messageId).apply()
