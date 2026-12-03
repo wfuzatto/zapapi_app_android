@@ -48,33 +48,11 @@ fun ServerSettingsSheet(
                 style = MaterialTheme.typography.bodySmall)
 
             Text("Servidor", style = MaterialTheme.typography.titleMedium)
-            SettingField("URL da plataforma ou URL completa da API", draft.baseUrl) {
-                draft = draft.copy(baseUrl = it); validationError = null
-            }
-            Text(
-                "Padrão: https://zapapi.inf.br. O prefixo mobile-api/v1 pode estar na URL; o app evita duplicar essa rota.",
-                style = MaterialTheme.typography.bodySmall
-            )
-            SettingField("Prefixo da API móvel", draft.apiPrefix) {
-                draft = draft.copy(apiPrefix = it)
-            }
-            SettingField("Empresa / workspace (opcional)", draft.workspace) {
-                draft = draft.copy(workspace = it)
-            }
-
-            HorizontalDivider()
-            Text("Rotas da API (relativas à URL base + prefixo)", style = MaterialTheme.typography.titleMedium)
-            SettingField("Login (POST)", draft.loginPath) { draft = draft.copy(loginPath = it) }
-            SettingField("Listar conversas (GET)", draft.conversationsPath) { draft = draft.copy(conversationsPath = it) }
-            SettingField("Mensagens da conversa (GET, {id})", draft.messagesPath) { draft = draft.copy(messagesPath = it) }
-            SettingField("Enviar mensagem (POST, {id})", draft.sendPath) { draft = draft.copy(sendPath = it) }
-            SettingField("Templates aprovados (GET)", draft.templatesPath) { draft = draft.copy(templatesPath = it) }
-            SettingField("Enviar template (POST, {id})", draft.templateSendPath) { draft = draft.copy(templateSendPath = it) }
-            SettingField("Iniciar conversa (POST)", draft.createPath) { draft = draft.copy(createPath = it) }
-            SettingField("Listar contatos (reservado)", draft.contactsPath) { draft = draft.copy(contactsPath = it) }
-            SettingField("Ler mídia da mensagem (GET, {id})", draft.mediaPath) { draft = draft.copy(mediaPath = it) }
-            SettingField("Firebase / registrar dispositivo (POST)", draft.pushPath) { draft = draft.copy(pushPath = it) }
-            SettingField("Logout (POST)", draft.logoutPath) { draft = draft.copy(logoutPath = it) }
+            Text("https://zapapi.inf.br/mobile-api/v1", style = MaterialTheme.typography.bodyLarge)
+            Text("Host, prefixo e rotas fixos para impedir o envio da sessão a outro domínio. O tenant vem do Bearer da sessão; o app não envia tenant_id nem X-Workspace-Slug.",
+                style = MaterialTheme.typography.bodySmall)
+            Text("Rotas usadas: auth/login, conversations, conversations/{id}/messages, conversations/{id}/read, templates, conversations/{id}/templates, conversations/{id}/media, media/{id}, contacts/{id}/photo e devices.",
+                style = MaterialTheme.typography.bodySmall)
 
             HorizontalDivider()
             Text("Conexão e diagnóstico", style = MaterialTheme.typography.titleMedium)
@@ -82,7 +60,7 @@ fun ServerSettingsSheet(
                 Text("Exigir HTTPS", modifier = Modifier.weight(1f))
                 Switch(checked = true, onCheckedChange = null, enabled = false)
             }
-            Text("HTTPS e bloqueio de redirecionamentos de login são obrigatórios para proteger a sessão.",
+            Text("HTTPS, host permitido e bloqueio de redirecionamentos são obrigatórios para proteger a sessão.",
                 style = MaterialTheme.typography.bodySmall)
             SettingField("Timeout de conexão (5 a 120 segundos)", draft.connectionTimeoutSeconds) {
                 draft = draft.copy(connectionTimeoutSeconds = it.filter(Char::isDigit).take(3))
@@ -135,7 +113,7 @@ fun ServerSettingsSheet(
                     modifier = Modifier.weight(1f)
                 ) { Text("Salvar") }
             }
-            Text("Se o teste mostrar HTTP 302, a rota está redirecionando. O servidor ZapApi precisa responder JSON na API móvel; alterar o endereço não transforma uma página web em API.",
+            Text("O teste acessa somente as rotas públicas de saúde e login, sem enviar senha. A identidade do tenant é resolvida pelo backend usando a sessão Bearer.",
                 style = MaterialTheme.typography.bodySmall)
         }
     }

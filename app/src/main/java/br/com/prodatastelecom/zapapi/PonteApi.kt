@@ -1,14 +1,19 @@
 package br.com.prodatastelecom.zapapi
 
 import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
@@ -45,7 +50,8 @@ data class ChatMessage(
     val mediaMime: String = "",
     val mediaFilename: String = "",
     val isPending: Boolean = false,
-    val serverMessageId: String = ""
+    val serverMessageId: String = "",
+    val gifPlayback: Boolean = false
 )
 data class MessagePage(
     val messages: List<ChatMessage>,
@@ -123,15 +129,18 @@ class SecureSession(context: Context) {
 
 class PonteApi(private val session: SecureSession, private val settings: ServerConfigStore) {
     // Exibe ao operador o servidor real antes de enviar credenciais.
-    fun currentServer(): String = settings.load().normalized().baseUrl
+    fun currentServer(): String {
+        val cfg = settings.load().normalized()
+        return "${cfg.baseUrl}/${cfg.apiPrefix}"
+    }
     private val jsonType = "application/json; charset=utf-8".toMediaType()
-    private val maxMediaBytes = 32L * 1024L * 1024L
     private val maxMediaCacheBytes = 128L * 1024L * 1024L
     private val messageCache = LocalMessageCache(session.appContext)
 
     private fun client(config: ServerConfig): OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(config.connectionTimeoutSeconds.toLong(), TimeUnit.SECONDS)
         .readTimeout(config.readTimeoutSeconds.toLong(), TimeUnit.SECONDS)
+        .addInterceptor(ZapApiHostGuard())
         // Nunca seguir redirects autenticados para outro host.
         .followRedirects(false)
         .followSslRedirects(false)
@@ -152,7 +161,6 @@ class PonteApi(private val session: SecureSession, private val settings: ServerC
                 val token = session.read() ?: throw ApiException(401, "Faça login novamente.")
                 builder.header("Authorization", "Bearer " + token)
             }
-            if (cfg.workspace.isNotBlank()) builder.header("X-Workspace-Slug", cfg.workspace)
             if (method != "GET") {
                 builder.method(method, (data ?: JSONObject()).toString().toRequestBody(jsonType))
             }
@@ -230,7 +238,7 @@ class PonteApi(private val session: SecureSession, private val settings: ServerC
             .ifBlank { user.optString("company").ifBlank { email.trim().lowercase() } }
         val cfg = settings.load().normalized()
         val cacheScope = java.security.MessageDigest.getInstance("SHA-256")
-            .digest("${cfg.baseUrl.lowercase()}|${cfg.apiPrefix}|${cfg.workspace}|$tenant".toByteArray(Charsets.UTF_8))
+            .digest("${cfg.baseUrl.lowercase()}|${cfg.apiPrefix}|$tenant".toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
         return LoginSession(token, cacheScope)
     }
@@ -275,7 +283,7 @@ class PonteApi(private val session: SecureSession, private val settings: ServerC
                 .ifBlank { identity.optString("company").ifBlank { "default" } }
             val cfg = settings.load().normalized()
             val scope = java.security.MessageDigest.getInstance("SHA-256")
-                .digest("${cfg.baseUrl.lowercase()}|${cfg.apiPrefix}|${cfg.workspace}|$tenant".toByteArray(Charsets.UTF_8))
+                .digest("${cfg.baseUrl.lowercase()}|${cfg.apiPrefix}|$tenant".toByteArray(Charsets.UTF_8))
                 .joinToString("") { "%02x".format(it) }
             messageCache.rekeyAccount(oldKey, scope)
             session.save(token, scope)
@@ -323,21 +331,6 @@ class PonteApi(private val session: SecureSession, private val settings: ServerC
     private fun firstNonBlank(row: JSONObject, vararg keys: String): String =
         keys.asSequence().map { row.optString(it).trim() }.firstOrNull { it.isNotBlank() }.orEmpty()
 
-    private fun knownMediaType(value: String): String? = when (value.trim().lowercase()) {
-        "image", "photo", "picture", "imagem", "foto" -> "image"
-        "audio", "voice", "ptt", "voice_note", "áudio", "voz" -> "audio"
-        "video", "vídeo", "clip", "gif", "animated_gif" -> "video"
-        "sticker", "sticker_image", "figurinha", "figurinha_animada" -> "sticker"
-        "document", "file", "attachment", "documento", "arquivo" -> "document"
-        else -> null
-    }
-
-    private fun placeholderMediaType(text: String): String? {
-        val match = Regex("^\\s*\\[(image|photo|video|gif|audio|sticker|document|file)\\]", RegexOption.IGNORE_CASE)
-            .find(text) ?: return null
-        return knownMediaType(match.groupValues[1])
-    }
-
     private fun parseMessages(items: JSONArray): List<ChatMessage> =
         (0 until items.length()).mapNotNull { i ->
             val row = items.optJSONObject(i) ?: return@mapNotNull null
@@ -346,7 +339,8 @@ class PonteApi(private val session: SecureSession, private val settings: ServerC
                 .ifBlank { media?.let { firstNonBlank(it, "media_mime", "mime_type", "mimetype", "mime") }.orEmpty() }
             val text = firstNonBlank(row, "text", "caption")
             val rawType = firstNonBlank(row, "type", "message_type", "media_type")
-            val type = knownMediaType(rawType) ?: placeholderMediaType(text) ?: rawType.ifBlank { "text" }
+            val type = MediaHandlingPolicy.knownType(rawType)
+                ?: MediaHandlingPolicy.placeholderType(text) ?: rawType.ifBlank { "text" }
             val mediaId = firstNonBlank(row, "media_id").ifBlank { media?.optString("id").orEmpty() }
             val explicitHasMedia = row.optBoolean("has_media", false) ||
                 row.optString("has_media").equals("1", ignoreCase = true) ||
@@ -356,8 +350,11 @@ class PonteApi(private val session: SecureSession, private val settings: ServerC
             val filename = firstNonBlank(row, "media_filename", "filename", "file_name")
                 .ifBlank { media?.let { firstNonBlank(it, "filename", "file_name", "name") }.orEmpty() }
             row.optString("id").takeIf { it.isNotBlank() }?.let { id ->
+                val gifPlayback = row.optBoolean("gif_playback", media?.optBoolean("gif_playback", false) ?: false) ||
+                    row.optString("gif_playback").equals("true", ignoreCase = true) ||
+                    media?.optString("gif_playback")?.equals("true", ignoreCase = true) == true
                 ChatMessage(id, text, row.optString("direction"), row.optString("created_at"),
-                    row.optString("status"), type, hasMedia, mime, filename)
+                    row.optString("status"), type, hasMedia, mime, filename, gifPlayback = gifPlayback)
             }
         }
 
@@ -478,8 +475,8 @@ class PonteApi(private val session: SecureSession, private val settings: ServerC
                     throw ApiException(response.code, detail.take(260))
                 }
                 val body = response.body ?: throw ApiException(502, "A resposta da mídia veio vazia.")
-                if (body.contentLength() > maxMediaBytes)
-                    throw ApiException(413, "O arquivo excede o limite de 32 MB.")
+                if (MediaHandlingPolicy.exceedsDownloadLimit(body.contentLength()))
+                    throw ApiException(413, "O arquivo excede o limite de 100 MB.")
                 val headerMime = response.header("Content-Type").orEmpty().substringBefore(';').trim()
                 val fallbackMime = expectedMime.takeIf { Regex("^[A-Za-z0-9.+-]+/[A-Za-z0-9.+-]+$").matches(it) }
                     ?: "application/octet-stream"
@@ -495,7 +492,8 @@ class PonteApi(private val session: SecureSession, private val settings: ServerC
                                 val count = input.read(buffer)
                                 if (count < 0) break
                                 total += count
-                                if (total > maxMediaBytes) throw ApiException(413, "O arquivo excede o limite de 32 MB.")
+                                if (MediaHandlingPolicy.exceedsDownloadLimit(total))
+                                    throw ApiException(413, "O arquivo excede o limite de 100 MB.")
                                 output.write(buffer, 0, count)
                             }
                         }
@@ -609,6 +607,102 @@ class PonteApi(private val session: SecureSession, private val settings: ServerC
         return MessageSendReceipt(result.optString("id").takeIf { it.isNotBlank() }
             ?: throw ApiException(502, "A API não retornou o ID da mensagem."), result.optString("status"))
     }
+
+    /** Uploads the selected file to the tenant-scoped mobile backend; credentials stay server-side. */
+    suspend fun sendMedia(
+        conversationId: String,
+        uri: Uri,
+        caption: String = "",
+        idempotencyKey: String = "",
+        requestedType: String? = null
+    ): MessageSendReceipt =
+        withContext(Dispatchers.IO) {
+            if (!Regex("^[1-9][0-9]*-[0-9]{7,20}$").matches(conversationId))
+                throw ApiException(400, "Conversa inválida para enviar mídia.")
+            val cfg = settings.load().normalized()
+            cfg.validate()?.let { throw ApiException(400, "Configurações: $it") }
+            val token = session.read() ?: throw ApiException(401, "Faça login novamente.")
+            val resolver = session.appContext.contentResolver
+            val mime = resolver.getType(uri)?.substringBefore(';')?.trim()
+                ?.takeIf { Regex("^[A-Za-z0-9.+-]+/[A-Za-z0-9.+-]+$").matches(it) }
+                ?: "application/octet-stream"
+            val displayName = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0).orEmpty() else "" }
+                .orEmpty()
+            val filename = displayName.substringAfterLast('/').substringAfterLast('\\')
+                .replace(Regex("[\\r\\n\\u0000\"]"), "_").take(180)
+                .ifBlank { "anexo" }
+            val uploadType = requestedType?.takeIf {
+                it in setOf("image", "audio", "video", "sticker", "document")
+            } ?: MediaHandlingPolicy.uploadType(mime, filename)
+            val gifPlayback = MediaHandlingPolicy.gifPlayback(uploadType, mime, filename)
+            val captionText = caption.trim()
+            if (captionText.isNotBlank() && uploadType !in setOf("image", "video", "document"))
+                throw ApiException(422, "Áudio e sticker não aceitam legenda. Remova o texto para enviar.")
+            val cacheDir = File(session.appContext.cacheDir, "whatsapp_uploads")
+            if (!cacheDir.exists() && !cacheDir.mkdirs())
+                throw ApiException(500, "Não foi possível preparar o envio de mídia.")
+            val staged = File.createTempFile("upload_", ".part", cacheDir)
+            try {
+                val input = resolver.openInputStream(uri)
+                    ?: throw ApiException(422, "Não foi possível ler o arquivo escolhido.")
+                var total = 0L
+                input.use { source ->
+                    FileOutputStream(staged).buffered().use { output ->
+                        val buffer = ByteArray(32 * 1024)
+                        while (true) {
+                            val count = source.read(buffer)
+                            if (count < 0) break
+                            total += count
+                            if (MediaHandlingPolicy.exceedsDownloadLimit(total))
+                                throw ApiException(413, "O arquivo excede o limite de 100 MB.")
+                            output.write(buffer, 0, count)
+                        }
+                    }
+                }
+                if (total == 0L) throw ApiException(422, "O arquivo escolhido está vazio.")
+                val mediaType = mime.toMediaTypeOrNull()
+                    ?: "application/octet-stream".toMediaType()
+                val multipart = MultipartBody.Builder().setType(MultipartBody.FORM)
+                    .addFormDataPart("file", filename, staged.asRequestBody(mediaType))
+                    .addFormDataPart("type", uploadType)
+                    .addFormDataPart("caption", captionText.take(1024))
+                    .addFormDataPart("gif_playback", gifPlayback.toString())
+                    .build()
+                val path = cfg.mediaSendPath.replace("{id}", URLEncoder.encode(conversationId, "UTF-8"))
+                val requestBuilder = Request.Builder().url(cfg.endpoint(path))
+                    .header("Accept", "application/json")
+                    .header("Authorization", "Bearer $token")
+                    .post(multipart)
+                if (idempotencyKey.matches(Regex("[A-Za-z0-9._:-]{1,120}")))
+                    requestBuilder.header("Idempotency-Key", idempotencyKey)
+                val request = requestBuilder.build()
+                val uploadClient = client(cfg).newBuilder()
+                    .writeTimeout(120, TimeUnit.SECONDS)
+                    .readTimeout(120, TimeUnit.SECONDS)
+                    .build()
+                uploadClient.newCall(request).execute().use { response ->
+                    val raw = response.body?.string().orEmpty()
+                    if (response.code in 300..399)
+                        throw ApiException(response.code,
+                            "A rota de envio de mídia redirecionou para ${safeLocation(response.header("Location"))}.")
+                    val body = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
+                    if (!response.isSuccessful) {
+                        val detail = body.optString("error").ifBlank { "Erro HTTP ${response.code}" }
+                        throw ApiException(response.code, detail.take(260))
+                    }
+                    val result = body.optJSONObject("message") ?: body.optJSONObject("data") ?: body
+                    val id = result.optString("id").ifBlank { result.optString("message_id") }
+                        .takeIf { it.matches(Regex("[1-9][0-9]{0,17}")) }
+                        ?: throw ApiException(502, "A API não retornou o ID local da mensagem de mídia.")
+                    MessageSendReceipt(id, result.optString("status"))
+                }
+            } finally {
+                staged.delete()
+                cacheDir.listFiles()?.filter { it.isFile }?.takeIf { it.size > 20 }
+                    ?.sortedBy { it.lastModified() }?.dropLast(20)?.forEach { it.delete() }
+            }
+        }
 
     suspend fun templates(conversationId: String): List<MessageTemplate> = withContext(Dispatchers.IO) {
         val cfg = settings.load()

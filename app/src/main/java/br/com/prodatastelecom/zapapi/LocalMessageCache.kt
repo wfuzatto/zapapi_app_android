@@ -9,7 +9,7 @@ data class CachedMessagePage(val messages: List<ChatMessage>, val hasMore: Boole
 
 /** Stores only messages that have actually been loaded by the operator. */
 class LocalMessageCache(context: Context) : SQLiteOpenHelper(
-    context.applicationContext, "zapapi_messages.db", null, 3
+    context.applicationContext, "zapapi_messages.db", null, 4
 ) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -26,6 +26,7 @@ class LocalMessageCache(context: Context) : SQLiteOpenHelper(
                 has_media INTEGER NOT NULL,
                 media_mime TEXT NOT NULL,
                 media_filename TEXT NOT NULL,
+                gif_playback INTEGER NOT NULL DEFAULT 0,
                 is_pending INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY(account_key, conversation_id, message_id)
             )""".trimIndent()
@@ -43,6 +44,7 @@ class LocalMessageCache(context: Context) : SQLiteOpenHelper(
             migrateCachedMedia(db)
         }
         if (oldVersion < 3) createConversationList(db)
+        if (oldVersion < 4) db.execSQL("ALTER TABLE messages ADD COLUMN gif_playback INTEGER NOT NULL DEFAULT 0")
     }
 
     private fun createConversationState(db: SQLiteDatabase) {
@@ -179,6 +181,7 @@ class LocalMessageCache(context: Context) : SQLiteOpenHelper(
                     put("has_media", if (message.hasMedia) 1 else 0)
                     put("media_mime", message.mediaMime)
                     put("media_filename", message.mediaFilename)
+                    put("gif_playback", if (message.gifPlayback) 1 else 0)
                     put("is_pending", 0)
                 }
                 db.insertWithOnConflict("messages", null, values, SQLiteDatabase.CONFLICT_REPLACE)
@@ -202,9 +205,10 @@ class LocalMessageCache(context: Context) : SQLiteOpenHelper(
             put("message_time", message.time)
             put("status", "pending")
             put("type", message.type)
-            put("has_media", 0)
-            put("media_mime", "")
-            put("media_filename", "")
+            put("has_media", if (message.hasMedia) 1 else 0)
+            put("media_mime", message.mediaMime)
+            put("media_filename", message.mediaFilename)
+            put("gif_playback", if (message.gifPlayback) 1 else 0)
             put("is_pending", 1)
         }
         writableDatabase.insertWithOnConflict("messages", null, values, SQLiteDatabase.CONFLICT_REPLACE)
@@ -235,7 +239,8 @@ class LocalMessageCache(context: Context) : SQLiteOpenHelper(
                 mediaMime = cursor.getString(9),
                 mediaFilename = cursor.getString(10),
                 isPending = true,
-                serverMessageId = cursor.getString(11)
+                serverMessageId = cursor.getString(11),
+                gifPlayback = cursor.getInt(13) != 0
             )
         }
         return pending
@@ -290,7 +295,8 @@ class LocalMessageCache(context: Context) : SQLiteOpenHelper(
                     type = cursor.getString(7),
                     hasMedia = cursor.getInt(8) != 0,
                     mediaMime = cursor.getString(9),
-                    mediaFilename = cursor.getString(10)
+                    mediaFilename = cursor.getString(10),
+                    gifPlayback = cursor.getInt(13) != 0
                 )
             }
         }
@@ -317,7 +323,7 @@ class LocalMessageCache(context: Context) : SQLiteOpenHelper(
         private val COLUMNS = arrayOf(
             "account_key", "conversation_id", "message_id", "text", "direction",
         "message_time", "status", "type", "has_media", "media_mime", "media_filename",
-        "server_message_id", "is_pending"
+        "server_message_id", "is_pending", "gif_playback"
         )
     }
 }
