@@ -10,6 +10,7 @@ data class ServerConfig(
     val conversationsPath: String = "conversations",
     val messagesPath: String = "conversations/{id}/messages",
     val sendPath: String = "conversations/{id}/messages",
+    val conversationActionPath: String = "conversations/{id}/actions",
     val templatesPath: String = "templates",
     val templateSendPath: String = "conversations/{id}/templates",
     val createPath: String = "conversations",
@@ -54,10 +55,10 @@ data class ServerConfig(
             return "O servidor deve ser https://zapapi.inf.br (API móvel oficial)."
         if (apiPrefix.trim('/') != OFFICIAL_API_PREFIX)
             return "O prefixo oficial é /mobile-api/v1."
-        val routeValues = listOf(loginPath, conversationsPath, messagesPath, sendPath, templatesPath,
+        val routeValues = listOf(loginPath, conversationsPath, messagesPath, sendPath, conversationActionPath, templatesPath,
             templateSendPath, createPath, contactsPath, mediaPath, mediaSendPath, pushPath, logoutPath)
         val officialRouteValues = listOf("auth/login", "conversations", "conversations/{id}/messages",
-            "conversations/{id}/messages", "templates", "conversations/{id}/templates",
+            "conversations/{id}/messages", "conversations/{id}/actions", "templates", "conversations/{id}/templates",
             "conversations", "contacts", "media/{id}", "conversations/{id}/media", "devices", "auth/logout")
         if (routeValues != officialRouteValues)
             return "As rotas da API são fixas e devem seguir o contrato oficial do ZapApi."
@@ -119,6 +120,7 @@ class ServerConfigStore(context: Context) {
             conversationsPath = prefs.getString("conversationsPath", defaults.conversationsPath) ?: defaults.conversationsPath,
             messagesPath = prefs.getString("messagesPath", defaults.messagesPath) ?: defaults.messagesPath,
             sendPath = prefs.getString("sendPath", defaults.sendPath) ?: defaults.sendPath,
+            conversationActionPath = prefs.getString("conversationActionPath", defaults.conversationActionPath) ?: defaults.conversationActionPath,
             templatesPath = prefs.getString("templatesPath", defaults.templatesPath) ?: defaults.templatesPath,
             templateSendPath = prefs.getString("templateSendPath", defaults.templateSendPath) ?: defaults.templateSendPath,
             createPath = prefs.getString("createPath", defaults.createPath) ?: defaults.createPath,

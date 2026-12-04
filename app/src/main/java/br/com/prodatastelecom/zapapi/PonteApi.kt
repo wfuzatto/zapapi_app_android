@@ -40,7 +40,8 @@ data class ChatSummary(
     val readThroughId: Long = 0L,
     val conversationStatus: String = "open",
     val archived: Boolean = false,
-    val manualUnread: Boolean = false
+    val manualUnread: Boolean = false,
+    val pinned: Boolean = false
 )
 data class ChatMessage(
     val id: String,

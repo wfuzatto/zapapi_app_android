@@ -9,7 +9,7 @@ data class CachedMessagePage(val messages: List<ChatMessage>, val hasMore: Boole
 
 /** Stores only messages that have actually been loaded by the operator. */
 class LocalMessageCache(context: Context) : SQLiteOpenHelper(
-    context.applicationContext, "zapapi_messages.db", null, 5
+    context.applicationContext, "zapapi_messages.db", null, 6
 ) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -45,7 +45,7 @@ class LocalMessageCache(context: Context) : SQLiteOpenHelper(
         }
         if (oldVersion < 3) createConversationList(db)
         if (oldVersion < 4) db.execSQL("ALTER TABLE messages ADD COLUMN gif_playback INTEGER NOT NULL DEFAULT 0")
-        if (oldVersion < 5) addConversationFilterColumns(db)
+        if (oldVersion < 6) addConversationFilterColumns(db)
     }
 
     private fun createConversationState(db: SQLiteDatabase) {
@@ -122,6 +122,7 @@ class LocalMessageCache(context: Context) : SQLiteOpenHelper(
                     put("conversation_status", chat.conversationStatus)
                     put("archived", if (chat.archived) 1 else 0)
                     put("manual_unread", if (chat.manualUnread) 1 else 0)
+                    put("pinned", if (chat.pinned) 1 else 0)
                 }, SQLiteDatabase.CONFLICT_REPLACE)
             }
             db.setTransactionSuccessful()

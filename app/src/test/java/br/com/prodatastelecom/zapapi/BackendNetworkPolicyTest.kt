@@ -52,6 +52,14 @@ class BackendNetworkPolicyTest {
     }
 
     @Test
+    fun conversationActionsStayOnTheFixedMobileApiRoute() {
+        val config = ServerConfig()
+        assertNull(config.validate())
+        assertEquals("conversations/{id}/actions", config.conversationActionPath)
+        assertNotNull(ServerConfig(conversationActionPath = "https://evil.example/actions").validate())
+    }
+
+    @Test
     fun interceptorStopsMetaHostBeforeProceedingToTheNetwork() {
         val request = Request.Builder()
             .url("https://graph.facebook.com/v25.0/me")

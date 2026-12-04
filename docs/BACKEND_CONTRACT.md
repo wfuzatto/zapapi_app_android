@@ -28,7 +28,7 @@ O endpoint completo fica em `https://zapapi.inf.br/mobile-api/v1/`. Uma URL lega
 `GET conversations` ->
 
 ```json
-{"data":[{"id":"123","name":"Prodatas","phone":"5535988566222","last_message":"Oi","updated_at":"09:31","unread_count":1,"conversation_status":"open","manual_unread":false,"archived":false}]}
+{"data":[{"id":"123","name":"Prodatas","phone":"5535988566222","last_message":"Oi","updated_at":"09:31","unread_count":1,"conversation_status":"open","manual_unread":false,"archived":false,"pinned":false}]}
 ```
 
 Somente dados associados ao tenant da sessão. Não aceitar `tenant_id` do aplicativo. No backend atual, o `id` retornado usa `{account_id}-{phone}`. O backend deve tratar esse ID e todo `account_id` vindo do cliente como não confiáveis e validá-los contra o tenant da sessão em cada operação.

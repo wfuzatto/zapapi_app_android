@@ -241,7 +241,7 @@ private fun LoginScreen(api: PonteApi, session: SecureSession, onLogin: () -> Un
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 private fun HomeScreen(api: PonteApi, refreshKey: Int, lifecycle: Lifecycle, onChat: (ChatSummary) -> Unit,
                        onRefresh: () -> Unit, onSettings: () -> Unit,
@@ -301,9 +301,15 @@ private fun HomeScreen(api: PonteApi, refreshKey: Int, lifecycle: Lifecycle, onC
                 placeholder = { Text("Pesquisar conversas") },
                 shape = RoundedCornerShape(30.dp), modifier = Modifier.fillMaxWidth()
                     .padding(horizontal = 14.dp).padding(top = 8.dp))
-            Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = !unreadOnly, onClick = { unreadOnly = false }, label = { Text("Todas") })
-                FilterChip(selected = unreadOnly, onClick = { unreadOnly = true }, label = { Text("Não lidas") })
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ConversationFilter.entries.forEach { filter ->
+                    FilterChip(
+                        selected = conversationFilter == filter,
+                        onClick = { conversationFilter = filter },
+                        label = { Text(filter.label, maxLines = 1) }
+                    )
+                }
             }
             HorizontalDivider(color = Color(0xFFF0F1EF))
         }
