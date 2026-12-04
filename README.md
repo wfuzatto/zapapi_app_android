@@ -5,6 +5,7 @@ Aplicativo Android nativo (Kotlin + Jetpack Compose) para acompanhar as conversa
 ## Estado
 
 - Interface estilo mensageiro: conversas, busca, chat, campos de envio e indicadores de mensagem.
+- A lista separa conversas Abertas, Não lidas, Encerradas e Arquivadas conforme os estados do painel web.
 - Login próprio do backend; token de sessão armazenado com Android Keystore AES-GCM.
 - Cliente HTTP restrito a `https://zapapi.inf.br/mobile-api/v1/`; bloqueia qualquer host ou caminho fora do contrato antes do envio.
 - Firebase Cloud Messaging recebe eventos do backend e registra/atualiza o token FCM em `POST /devices`; a rede Google do SDK é apenas transporte de push.

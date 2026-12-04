@@ -37,7 +37,10 @@ data class ChatSummary(
     val windowOpen: Boolean = true,
     val hasPhoto: Boolean = false,
     val photoVersion: String = "",
-    val readThroughId: Long = 0L
+    val readThroughId: Long = 0L,
+    val conversationStatus: String = "open",
+    val archived: Boolean = false,
+    val manualUnread: Boolean = false
 )
 data class ChatMessage(
     val id: String,

@@ -252,7 +252,7 @@ private fun HomeScreen(api: PonteApi, refreshKey: Int, lifecycle: Lifecycle, onC
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var search by remember { mutableStateOf("") }
-    var unreadOnly by remember { mutableStateOf(false) }
+    var conversationFilter by remember { mutableStateOf(ConversationFilter.OPEN) }
     var newChat by remember { mutableStateOf(false) }
     var newPhone by remember { mutableStateOf("") }
     var creating by remember { mutableStateOf(false) }
@@ -338,7 +338,7 @@ private fun HomeScreen(api: PonteApi, refreshKey: Int, lifecycle: Lifecycle, onC
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             } else {
                 val shown = chats.filter {
-                    (!unreadOnly || it.unread > 0) &&
+                    conversationFilter.matches(it) &&
                         (it.name.contains(search, ignoreCase = true) || it.phone.contains(search))
                 }
                 if (shown.isEmpty() && error == null) {
