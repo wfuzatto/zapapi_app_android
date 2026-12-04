@@ -5,12 +5,13 @@ Aplicativo Android nativo (Kotlin + Jetpack Compose) para acompanhar as conversa
 ## Estado
 
 - Interface estilo mensageiro: conversas, busca, chat, campos de envio e indicadores de mensagem.
+- A lista separa conversas Abertas, Não lidas, Encerradas e Arquivadas conforme os estados do painel web; um toque longo abre ações para arquivar, renomear, encerrar, marcar como não lida e fixar no topo.
 - Login próprio do backend; token de sessão armazenado com Android Keystore AES-GCM.
-- Cliente HTTP para `/mobile-api/v1/`; atualização periódica enquanto o app está em primeiro plano.
-- Firebase Cloud Messaging preparado: serviço de mensagens e sincronização do token FCM quando `google-services.json` for configurado.
-- A API móvel é servida pelo domínio oficial `zapapi.inf.br`. O app usa autenticação móvel própria e não reutiliza cookies do painel.
-- A aba Contatos usa conversas já existentes; o app não inclui uma interface móvel para enviar templates.
-- O chat carrega imagens, stickers, áudios, vídeos e documentos por uma rota móvel autenticada; os arquivos ficam no cache privado do aplicativo.
+- Cliente HTTP restrito a `https://zapapi.inf.br/mobile-api/v1/`; bloqueia qualquer host ou caminho fora do contrato antes do envio.
+- Firebase Cloud Messaging recebe eventos do backend e registra/atualiza o token FCM em `POST /devices`; a rede Google do SDK é apenas transporte de push.
+- O app usa autenticação móvel própria com Bearer da ZapAPI e não envia `tenant_id` nem `X-Workspace-Slug`.
+- A aba Contatos usa conversas existentes; templates aprovados podem ser consultados e enviados dentro da conversa pelo backend.
+- O chat envia e recebe imagens, stickers WebP, áudios, vídeos/GIFs e documentos pela API móvel autenticada; os arquivos ficam no cache privado do aplicativo.
 - As telas respeitam as barras de status/navegação e o compositor do chat acompanha dinamicamente a altura do teclado.
 - Não contém token Meta, App Secret ou credenciais privadas.
 
@@ -26,11 +27,13 @@ Veja `docs/BACKEND_CONTRACT.md` para os endpoints necessários e política de se
 
 ## Backend oficial ZapApi
 
-O endereço padrão é `https://zapapi.inf.br` com o prefixo `mobile-api/v1`. Nas configurações, também é possível informar a URL completa terminada em `/mobile-api/v1`; o app remove esse sufixo antes de montar as rotas. Ao atualizar uma instalação existente, o app migra para o domínio oficial, encerra a sessão anterior e limpa o cache local.
+O único endpoint aceito é `https://zapapi.inf.br/mobile-api/v1/`. A tela de configurações permite ajustar timeouts e diagnóstico, mas não alterar host, prefixo, rotas ou tenant. Configurações antigas que apontavam para outro host são removidas e a sessão/cache associado é invalidado antes de qualquer chamada.
 
 
-## Android v1.1.0 — ZapApi Messenger
+## Android 1.2.12 — ZapApi Messenger
 
-O APK de teste é compilado pelo GitHub Actions e pode ser instalado internamente. O endpoint inicial é `https://zapapi.inf.br/mobile-api/v1/`, configurável pela engrenagem no login; alterar o servidor invalida a sessão local. Configurar o FCM é opcional para compilar; o backend precisa de infraestrutura própria para enviar pushes.
+O APK de teste é compilado pelo GitHub Actions e pode ser instalado internamente. O endpoint permanece fixo em `https://zapapi.inf.br/mobile-api/v1/`. Configurar o Firebase é opcional para compilar; o backend precisa de infraestrutura FCM própria para enviar pushes.
 
 O APK gerado no CI é **debug assinado com chave de desenvolvimento**, adequado para instalação interna/teste, não para Play Store. 
+
+O envio de mídia exige a rota móvel compatível do backend V2. Publique o backend correspondente antes de habilitar o APK em produção.

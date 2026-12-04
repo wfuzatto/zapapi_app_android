@@ -5,12 +5,16 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.graphics.drawable.AnimatedImageDrawable
+import android.graphics.drawable.Drawable
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.widget.MediaController
+import android.widget.ImageView
 import android.widget.Toast
 import android.widget.VideoView
 import androidx.activity.ComponentActivity
@@ -158,8 +162,7 @@ class MainActivity : ComponentActivity() {
                             val oldConfig = configs.load().normalized()
                             val savedConfig = newConfig.normalized()
                             val identityChanged = oldConfig.baseUrl != savedConfig.baseUrl ||
-                                oldConfig.apiPrefix != savedConfig.apiPrefix ||
-                                oldConfig.workspace != savedConfig.workspace
+                                oldConfig.apiPrefix != savedConfig.apiPrefix
                             configs.save(savedConfig)
                             if (identityChanged) {
                                 // Never reuse a session/cache across a different server or tenant.
@@ -183,12 +186,12 @@ private fun LoginScreen(api: PonteApi, session: SecureSession, onLogin: () -> Un
     val scope = rememberCoroutineScope()
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    var mfaCode by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    Box(Modifier.fillMaxSize().background(Color(0xFFF7FAF8))) {
+    BoxWithConstraints(Modifier.fillMaxSize().imePadding().background(Color(0xFFF7FAF8))) {
     Column(
-        Modifier.fillMaxSize().padding(28.dp),
+        Modifier.fillMaxWidth().heightIn(min = maxHeight)
+            .verticalScroll(rememberScrollState()).padding(28.dp),
         verticalArrangement = Arrangement.Center
     ) {
         Box(Modifier.size(68.dp).clip(RoundedCornerShape(18.dp)).background(Green), contentAlignment = Alignment.Center) {
@@ -205,17 +208,6 @@ private fun LoginScreen(api: PonteApi, session: SecureSession, onLogin: () -> Un
         OutlinedTextField(value = password, onValueChange = { password = it }, label = { Text("Senha") },
             visualTransformation = PasswordVisualTransformation(), singleLine = true,
             modifier = Modifier.fillMaxWidth())
-        Spacer(Modifier.height(12.dp))
-        OutlinedTextField(
-            value = mfaCode,
-            onValueChange = { mfaCode = it.filter(Char::isDigit).take(6) },
-            label = { Text("Código autenticador (se ativado)") },
-            supportingText = { Text("Se usa autenticação em duas etapas, informe os 6 dígitos do aplicativo autenticador.") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-            visualTransformation = PasswordVisualTransformation()
-        )
         if (error != null) {
             Spacer(Modifier.height(10.dp))
             Text(error!!, color = MaterialTheme.colorScheme.error)
@@ -226,13 +218,13 @@ private fun LoginScreen(api: PonteApi, session: SecureSession, onLogin: () -> Un
             error = null
             scope.launch {
                 try {
-                    val authenticated = api.login(email.trim(), password, mfaCode)
+                    val authenticated = api.login(email.trim(), password)
                     session.save(authenticated.accessToken, authenticated.cacheScope)
                     onLogin()
                 } catch (e: Exception) { error = e.message ?: "Não foi possível conectar." }
                 finally { busy = false }
             }
-        }, enabled = !busy && email.isNotBlank() && password.isNotBlank() && (mfaCode.isEmpty() || mfaCode.length == 6),
+        }, enabled = !busy && email.isNotBlank() && password.isNotBlank(),
             modifier = Modifier.fillMaxWidth().height(52.dp)) {
             if (busy) CircularProgressIndicator(Modifier.size(20.dp), color = Color.White)
             else Text("Entrar")
@@ -249,7 +241,7 @@ private fun LoginScreen(api: PonteApi, session: SecureSession, onLogin: () -> Un
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 private fun HomeScreen(api: PonteApi, refreshKey: Int, lifecycle: Lifecycle, onChat: (ChatSummary) -> Unit,
                        onRefresh: () -> Unit, onSettings: () -> Unit,
@@ -260,7 +252,7 @@ private fun HomeScreen(api: PonteApi, refreshKey: Int, lifecycle: Lifecycle, onC
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var search by remember { mutableStateOf("") }
-    var unreadOnly by remember { mutableStateOf(false) }
+    var conversationFilter by remember { mutableStateOf(ConversationFilter.OPEN) }
     var newChat by remember { mutableStateOf(false) }
     var newPhone by remember { mutableStateOf("") }
     var creating by remember { mutableStateOf(false) }
@@ -309,9 +301,15 @@ private fun HomeScreen(api: PonteApi, refreshKey: Int, lifecycle: Lifecycle, onC
                 placeholder = { Text("Pesquisar conversas") },
                 shape = RoundedCornerShape(30.dp), modifier = Modifier.fillMaxWidth()
                     .padding(horizontal = 14.dp).padding(top = 8.dp))
-            Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = !unreadOnly, onClick = { unreadOnly = false }, label = { Text("Todas") })
-                FilterChip(selected = unreadOnly, onClick = { unreadOnly = true }, label = { Text("Não lidas") })
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ConversationFilter.entries.forEach { filter ->
+                    FilterChip(
+                        selected = conversationFilter == filter,
+                        onClick = { conversationFilter = filter },
+                        label = { Text(filter.label, maxLines = 1) }
+                    )
+                }
             }
             HorizontalDivider(color = Color(0xFFF0F1EF))
         }
@@ -346,7 +344,7 @@ private fun HomeScreen(api: PonteApi, refreshKey: Int, lifecycle: Lifecycle, onC
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             } else {
                 val shown = chats.filter {
-                    (!unreadOnly || it.unread > 0) &&
+                    conversationFilter.matches(it) &&
                         (it.name.contains(search, ignoreCase = true) || it.phone.contains(search))
                 }
                 if (shown.isEmpty() && error == null) {
@@ -477,6 +475,7 @@ private fun ChatScreen(chat: ChatSummary, api: PonteApi, lifecycle: Lifecycle,
     var pendingServerIds by remember(chat.id) { mutableStateOf<Map<String, String>>(emptyMap()) }
     var input by remember(chat.id) { mutableStateOf("") }
     var error by remember(chat.id) { mutableStateOf<String?>(null) }
+    var mediaSendError by remember(chat.id) { mutableStateOf<String?>(null) }
     var sending by remember(chat.id) { mutableStateOf(false) }
     var loadingOlder by remember(chat.id) { mutableStateOf(false) }
     var hasMoreOlder by remember(chat.id) { mutableStateOf(false) }
@@ -485,6 +484,53 @@ private fun ChatScreen(chat: ChatSummary, api: PonteApi, lifecycle: Lifecycle,
     var showTemplate by remember(chat.id) { mutableStateOf(false) }
     var showInfo by remember(chat.id) { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    var webpToChoose by remember(chat.id) { mutableStateOf<Uri?>(null) }
+    var chooseWebpType by remember(chat.id) { mutableStateOf(false) }
+    fun startMediaUpload(uri: Uri, requestedType: String? = null) {
+        if (sending) return
+        mediaSendError = null
+        scope.launch {
+            val pendingId = "pending-${UUID.randomUUID()}"
+            val pending = ChatMessage(
+                id = pendingId, text = "Anexo", direction = "outbound",
+                time = LocalTime.now().toString().take(5), status = "pending",
+                type = "media", isPending = true
+            )
+            sending = true
+            messages = messages + pending
+            if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
+            try {
+                api.cachePendingMessage(chat.id, pending)
+                val receipt = api.sendMedia(chat.id, uri, input.trim(),
+                    pendingId.removePrefix("pending-"), requestedType)
+                val correlationId = receipt.whatsappId.ifBlank { receipt.id }
+                api.attachPendingMessageId(chat.id, pendingId, correlationId)
+                messages = messages.map { if (it.id == pendingId) it.copy(serverMessageId = correlationId) else it }
+                pendingServerIds = pendingServerIds + (pendingId to receipt.id)
+                input = ""
+                error = null
+                mediaSendError = null
+            } catch (e: ApiException) {
+                try { api.removePendingMessage(chat.id, pendingId) } catch (_: Exception) { }
+                messages = messages.filterNot { it.id == pendingId }
+                if (e.httpStatus == 401) onUnauthorized()
+                mediaSendError = e.message ?: "Não foi possível enviar o anexo."
+            } catch (e: Exception) {
+                try { api.removePendingMessage(chat.id, pendingId) } catch (_: Exception) { }
+                messages = messages.filterNot { it.id == pendingId }
+                mediaSendError = e.message ?: "Não foi possível enviar o anexo."
+            } finally { sending = false }
+        }
+    }
+    val mediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val mime = context.contentResolver.getType(uri)?.substringBefore(';')?.trim()?.lowercase()
+            if (mime == "image/webp") {
+                webpToChoose = uri
+                chooseWebpType = true
+            } else startMediaUpload(uri)
+        }
+    }
     val latestInboundMessageId = messages.asSequence()
         .filter { it.direction == "inbound" }
         .mapNotNull { it.id.toLongOrNull() }
@@ -507,20 +553,21 @@ private fun ChatScreen(chat: ChatSummary, api: PonteApi, lifecycle: Lifecycle,
         listState.scrollToItem(itemCount - 1)
     }
 
-    suspend fun mergeChangedMessages(changed: List<ChatMessage>, atBottom: Boolean) {
-        if (changed.isEmpty()) return
-        val pendingByServerId = pendingServerIds.entries.associate { it.value to it.key }
+    suspend fun mergeChangedMessages(
+        changed: List<ChatMessage>,
+        atBottom: Boolean,
+        reconciledPendingIds: Set<String> = emptySet()
+    ) {
+        if (changed.isEmpty() && reconciledPendingIds.isEmpty()) return
         val merged = messages.toMutableList()
         var stateChanged = false
         var addedNew = false
+        if (reconciledPendingIds.isNotEmpty()) {
+            merged.removeAll { it.isPending && it.id in reconciledPendingIds }
+            pendingServerIds = pendingServerIds - reconciledPendingIds
+            stateChanged = true
+        }
         changed.forEach { remote ->
-            val pendingLocalId = pendingByServerId[remote.id]
-            if (pendingLocalId != null) {
-                if (remote.status.equals("accepted", ignoreCase = true)) return@forEach
-                merged.removeAll { it.id == pendingLocalId }
-                pendingServerIds = pendingServerIds - pendingLocalId
-                stateChanged = true
-            }
             val existingIndex = merged.indexOfFirst { it.id == remote.id }
             if (existingIndex >= 0) {
                 if (merged[existingIndex] != remote) {
@@ -559,7 +606,9 @@ private fun ChatScreen(chat: ChatSummary, api: PonteApi, lifecycle: Lifecycle,
                     val hasCachedRemoteMessages = messages.any { !it.isPending }
                     if (firstFetch && !hasCachedRemoteMessages) {
                         val page = api.latestMessages(chat.id)
-                        val pending = messages.filter { it.isPending }
+                        val reconciledPendingIds = page.reconciledPendingIds
+                        val pending = messages.filter { it.isPending && it.id !in reconciledPendingIds }
+                        pendingServerIds = pendingServerIds - reconciledPendingIds
                         messages = (page.messages + pending).distinctBy { it.id }
                             .sortedBy { it.id.toLongOrNull() ?: Long.MAX_VALUE }
                         hasMoreOlder = page.hasMore
@@ -578,7 +627,7 @@ private fun ChatScreen(chat: ChatSummary, api: PonteApi, lifecycle: Lifecycle,
                             chat.id, afterId, statusIds, pendingServerIds.values.toSet()
                         )
                         sync.windowOpen?.let { windowOpen = it }
-                        mergeChangedMessages(sync.messages, atBottom)
+                        mergeChangedMessages(sync.messages, atBottom, sync.reconciledPendingIds)
                         if (firstFetch) scrollToLatest(messages.size)
                     }
                     firstFetch = false
@@ -642,8 +691,9 @@ private fun ChatScreen(chat: ChatSummary, api: PonteApi, lifecycle: Lifecycle,
         }
     }, bottomBar = {
         Column(Modifier.background(ChatBackground)) {
-            if (error != null) {
-                Text(error!!, color = MaterialTheme.colorScheme.error, fontSize = 12.sp,
+            val visibleError = mediaSendError ?: error
+            if (visibleError != null) {
+                Text(visibleError, color = MaterialTheme.colorScheme.error, fontSize = 12.sp,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp))
             }
             if (!windowOpen) {
@@ -655,6 +705,11 @@ private fun ChatScreen(chat: ChatSummary, api: PonteApi, lifecycle: Lifecycle,
                 }
             } else {
                 Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.Bottom) {
+                    IconButton(enabled = !sending, onClick = {
+                        mediaPicker.launch(arrayOf("*/*"))
+                    }) {
+                        Icon(Icons.Default.AttachFile, contentDescription = "Anexar mídia", tint = Green)
+                    }
                     OutlinedTextField(value = input, onValueChange = { input = it }, modifier = Modifier.weight(1f),
                         placeholder = { Text("Mensagem") }, shape = RoundedCornerShape(24.dp), maxLines = 4,
                         colors = OutlinedTextFieldDefaults.colors(
@@ -674,7 +729,9 @@ private fun ChatScreen(chat: ChatSummary, api: PonteApi, lifecycle: Lifecycle,
                             try {
                                 api.cachePendingMessage(chat.id, pending)
                                 val receipt = api.send(chat.id, text)
-                                api.attachPendingMessageId(chat.id, pendingId, receipt.id)
+                                val correlationId = receipt.whatsappId.ifBlank { receipt.id }
+                                api.attachPendingMessageId(chat.id, pendingId, correlationId)
+                                messages = messages.map { if (it.id == pendingId) it.copy(serverMessageId = correlationId) else it }
                                 pendingServerIds = pendingServerIds + (pendingId to receipt.id)
                                 input = ""
                                 error = null
@@ -716,7 +773,9 @@ private fun ChatScreen(chat: ChatSummary, api: PonteApi, lifecycle: Lifecycle,
         try {
             api.cachePendingMessage(chat.id, pending)
             val receipt = api.sendTemplate(chat.id, template, bodyParameters, headerParameters)
-            api.attachPendingMessageId(chat.id, pendingId, receipt.id)
+            val correlationId = receipt.whatsappId.ifBlank { receipt.id }
+            api.attachPendingMessageId(chat.id, pendingId, correlationId)
+            messages = messages.map { if (it.id == pendingId) it.copy(serverMessageId = correlationId) else it }
             pendingServerIds = pendingServerIds + (pendingId to receipt.id)
             error = null
             scope.launch { scrollToLatest(messages.size) }
@@ -727,6 +786,27 @@ private fun ChatScreen(chat: ChatSummary, api: PonteApi, lifecycle: Lifecycle,
             throw e
         } finally { sending = false }
     })
+    if (chooseWebpType && webpToChoose != null) AlertDialog(
+        onDismissRequest = { chooseWebpType = false; webpToChoose = null },
+        title = { Text("Como enviar o WebP?") },
+        text = { Text("Escolha se este arquivo WebP deve aparecer como imagem ou sticker.") },
+        confirmButton = {
+            TextButton(onClick = {
+                val uri = webpToChoose
+                chooseWebpType = false
+                webpToChoose = null
+                uri?.let { startMediaUpload(it, "sticker") }
+            }) { Text("Sticker") }
+        },
+        dismissButton = {
+            TextButton(onClick = {
+                val uri = webpToChoose
+                chooseWebpType = false
+                webpToChoose = null
+                uri?.let { startMediaUpload(it, "image") }
+            }) { Text("Imagem") }
+        }
+    )
     if(showInfo) ZapContactInfo(chat,onDismiss={showInfo=false})
 }
 
@@ -872,7 +952,8 @@ private fun ChatMessageBubble(message: ChatMessage, api: PonteApi, onUnauthorize
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                 CircularProgressIndicator(Modifier.size(17.dp), strokeWidth = 2.dp, color = Green)
-                Text("Carregando mensagem…", color = Ink, fontSize = 13.sp)
+                Text(if (message.type == "media") "Enviando mídia…" else "Carregando mensagem…",
+                    color = Ink, fontSize = 13.sp)
                 Text(message.time.takeLast(5), color = Color.Gray, fontSize = 10.sp)
             }
         }
@@ -970,7 +1051,8 @@ private fun ChatMessageBubble(message: ChatMessage, api: PonteApi, onUnauthorize
                     attachment != null -> when (kind) {
                         "image", "sticker" -> ImageMessageContent(attachment!!, kind == "sticker")
                         "audio" -> AudioMessageContent(attachment!!)
-                        "video" -> VideoMessageContent(attachment!!, isInbound = !outbound)
+                        "video" -> VideoMessageContent(attachment!!, isInbound = !outbound,
+                            forceLoop = message.gifPlayback)
                         else -> OpenDocumentButton(attachment!!)
                     }
                 }
@@ -1018,21 +1100,45 @@ private fun mediaCaption(body: String, kind: String, filename: String): String {
 }
 
 private fun resolvedMediaKind(message: ChatMessage): String? {
-    val type = message.type.lowercase()
-    if (type in setOf("image", "audio", "video", "sticker", "document")) return type
-    val mime = message.mediaMime.lowercase()
-    return when {
-        mime.startsWith("image/") -> "image"
-        mime.startsWith("audio/") -> "audio"
-        mime.startsWith("video/") -> "video"
-        mime.isNotBlank() -> "document"
-        message.hasMedia -> "document"
-        else -> null
-    }
+    return MediaHandlingPolicy.resolve(message.type, message.mediaMime, message.hasMedia)
 }
 
 @Composable
 private fun ImageMessageContent(attachment: MediaAttachment, sticker: Boolean) {
+    if (sticker && Build.VERSION.SDK_INT >= 28) {
+        var drawable by remember(attachment.file.absolutePath) { mutableStateOf<Drawable?>(null) }
+        var decodeFinished by remember(attachment.file.absolutePath) { mutableStateOf(false) }
+        LaunchedEffect(attachment.file.absolutePath) {
+            drawable = withContext(Dispatchers.IO) {
+                runCatching { ImageDecoder.decodeDrawable(ImageDecoder.createSource(attachment.file)) }.getOrNull()
+            }
+            decodeFinished = true
+        }
+        LaunchedEffect(drawable) {
+            (drawable as? AnimatedImageDrawable)?.apply {
+                repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
+                start()
+            }
+        }
+        DisposableEffect(drawable) {
+            onDispose { (drawable as? AnimatedImageDrawable)?.stop() }
+        }
+        when {
+            drawable != null -> AndroidView(
+                factory = { context -> ImageView(context).apply {
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    adjustViewBounds = true
+                    contentDescription = "Sticker animado"
+                } },
+                update = { it.setImageDrawable(drawable) },
+                modifier = Modifier.sizeIn(maxWidth = 190.dp, maxHeight = 190.dp)
+            )
+            decodeFinished -> Text("Não foi possível abrir este sticker.",
+                color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+            else -> LinearProgressIndicator(Modifier.width(190.dp))
+        }
+        return
+    }
     var image by remember(attachment.file.absolutePath) { mutableStateOf<ImageBitmap?>(null) }
     var failed by remember(attachment.file.absolutePath) { mutableStateOf(false) }
     LaunchedEffect(attachment.file.absolutePath) {
@@ -1121,7 +1227,7 @@ private fun AudioMessageContent(attachment: MediaAttachment) {
 }
 
 @Composable
-private fun VideoMessageContent(attachment: MediaAttachment, isInbound: Boolean) {
+private fun VideoMessageContent(attachment: MediaAttachment, isInbound: Boolean, forceLoop: Boolean) {
     var view by remember(attachment.file.absolutePath) { mutableStateOf<VideoView?>(null) }
     var videoPlayer by remember(attachment.file.absolutePath) { mutableStateOf<MediaPlayer?>(null) }
     var prepared by remember(attachment.file.absolutePath) { mutableStateOf(false) }
@@ -1130,10 +1236,10 @@ private fun VideoMessageContent(attachment: MediaAttachment, isInbound: Boolean)
     var loopAsSticker by remember(attachment.file.absolutePath) { mutableStateOf(false) }
     var showFullscreen by remember(attachment.file.absolutePath) { mutableStateOf(false) }
     var thumbnail by remember(attachment.file.absolutePath) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(attachment.file.absolutePath) {
+    LaunchedEffect(attachment.file.absolutePath, forceLoop) {
         val preview = withContext(Dispatchers.IO) { decodeVideoPreview(attachment.file, isInbound) }
         thumbnail = preview.thumbnail
-        loopAsSticker = preview.loopAsSticker
+        loopAsSticker = forceLoop || preview.loopAsSticker
     }
     LaunchedEffect(prepared, loopAsSticker, failed) {
         if (prepared && loopAsSticker && !failed) {
