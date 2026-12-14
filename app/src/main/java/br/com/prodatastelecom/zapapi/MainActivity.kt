@@ -183,7 +183,6 @@ private fun LoginScreen(api: PonteApi, session: SecureSession, onLogin: () -> Un
     val scope = rememberCoroutineScope()
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    var mfaCode by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     Box(Modifier.fillMaxSize().background(Color(0xFFF7FAF8))) {
@@ -205,17 +204,6 @@ private fun LoginScreen(api: PonteApi, session: SecureSession, onLogin: () -> Un
         OutlinedTextField(value = password, onValueChange = { password = it }, label = { Text("Senha") },
             visualTransformation = PasswordVisualTransformation(), singleLine = true,
             modifier = Modifier.fillMaxWidth())
-        Spacer(Modifier.height(12.dp))
-        OutlinedTextField(
-            value = mfaCode,
-            onValueChange = { mfaCode = it.filter(Char::isDigit).take(6) },
-            label = { Text("Código autenticador (se ativado)") },
-            supportingText = { Text("Se usa autenticação em duas etapas, informe os 6 dígitos do aplicativo autenticador.") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-            visualTransformation = PasswordVisualTransformation()
-        )
         if (error != null) {
             Spacer(Modifier.height(10.dp))
             Text(error!!, color = MaterialTheme.colorScheme.error)
@@ -226,13 +214,13 @@ private fun LoginScreen(api: PonteApi, session: SecureSession, onLogin: () -> Un
             error = null
             scope.launch {
                 try {
-                    val authenticated = api.login(email.trim(), password, mfaCode)
+                    val authenticated = api.login(email.trim(), password)
                     session.save(authenticated.accessToken, authenticated.cacheScope)
                     onLogin()
                 } catch (e: Exception) { error = e.message ?: "Não foi possível conectar." }
                 finally { busy = false }
             }
-        }, enabled = !busy && email.isNotBlank() && password.isNotBlank() && (mfaCode.isEmpty() || mfaCode.length == 6),
+        }, enabled = !busy && email.isNotBlank() && password.isNotBlank(),
             modifier = Modifier.fillMaxWidth().height(52.dp)) {
             if (busy) CircularProgressIndicator(Modifier.size(20.dp), color = Color.White)
             else Text("Entrar")
@@ -249,7 +237,7 @@ private fun LoginScreen(api: PonteApi, session: SecureSession, onLogin: () -> Un
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 private fun HomeScreen(api: PonteApi, refreshKey: Int, lifecycle: Lifecycle, onChat: (ChatSummary) -> Unit,
                        onRefresh: () -> Unit, onSettings: () -> Unit,
@@ -260,24 +248,30 @@ private fun HomeScreen(api: PonteApi, refreshKey: Int, lifecycle: Lifecycle, onC
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var search by remember { mutableStateOf("") }
-    var unreadOnly by remember { mutableStateOf(false) }
+    var conversationFilter by remember { mutableStateOf(ConversationFilter.OPEN) }
+    var visibleLimit by remember { mutableIntStateOf(50) }
     var newChat by remember { mutableStateOf(false) }
     var newPhone by remember { mutableStateOf("") }
     var creating by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var tab by remember { mutableIntStateOf(0) }
-    LaunchedEffect(refreshKey, lifecycle) {
+    var contextChat by remember { mutableStateOf<ChatSummary?>(null) }
+    var renameChat by remember { mutableStateOf<ChatSummary?>(null) }
+    var renameValue by remember { mutableStateOf("") }
+    val currentLoadedLimit by rememberUpdatedState(visibleLimit)
+    val listState = rememberLazyListState()
+    LaunchedEffect(refreshKey, lifecycle, conversationFilter) {
+        error = null
+        visibleLimit = 50
         try {
-            val cachedChats = api.cachedConversations()
-            if (chats.isEmpty() && cachedChats.isNotEmpty()) {
-                chats = cachedChats
-                loading = false
-            }
+            val cachedChats = api.cachedConversations(conversationFilter.apiStatus, 50)
+            chats = cachedChats
+            loading = cachedChats.isEmpty()
         } catch (_: Exception) { }
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (isActive) {
                 try {
-                    val refreshedChats = api.conversations()
+                    val refreshedChats = api.conversations(conversationFilter.apiStatus, currentLoadedLimit)
                     PonteMessagingService.reconcileReadCursors(context, refreshedChats)
                     if (refreshedChats != chats) chats = refreshedChats
                     error = null
@@ -287,6 +281,20 @@ private fun HomeScreen(api: PonteApi, refreshKey: Int, lifecycle: Lifecycle, onC
                 } catch (e: Exception) { error = e.message }
                 loading = false
                 delay(1000)
+            }
+        }
+    }
+    LaunchedEffect(listState, chats.size, visibleLimit, search) {
+        snapshotFlow {
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            lastVisible >= (listState.layoutInfo.totalItemsCount - 5).coerceAtLeast(0)
+        }.distinctUntilChanged().collect { nearEnd ->
+            if (nearEnd && visibleLimit < chats.size) {
+                val nextLimit = (visibleLimit + 50).coerceAtMost(chats.size)
+                visibleLimit = nextLimit
+                runCatching {
+                    api.cacheLoadedConversations(conversationFilter.apiStatus, chats, nextLimit)
+                }
             }
         }
     }
@@ -309,9 +317,12 @@ private fun HomeScreen(api: PonteApi, refreshKey: Int, lifecycle: Lifecycle, onC
                 placeholder = { Text("Pesquisar conversas") },
                 shape = RoundedCornerShape(30.dp), modifier = Modifier.fillMaxWidth()
                     .padding(horizontal = 14.dp).padding(top = 8.dp))
-            Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = !unreadOnly, onClick = { unreadOnly = false }, label = { Text("Todas") })
-                FilterChip(selected = unreadOnly, onClick = { unreadOnly = true }, label = { Text("Não lidas") })
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ConversationFilter.entries.forEach { filter ->
+                    FilterChip(selected = conversationFilter == filter,
+                        onClick = { conversationFilter = filter }, label = { Text(filter.label) })
+                }
             }
             HorizontalDivider(color = Color(0xFFF0F1EF))
         }
@@ -345,9 +356,8 @@ private fun HomeScreen(api: PonteApi, refreshKey: Int, lifecycle: Lifecycle, onC
             if (loading) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             } else {
-                val shown = chats.filter {
-                    (!unreadOnly || it.unread > 0) &&
-                        (it.name.contains(search, ignoreCase = true) || it.phone.contains(search))
+                val shown = chats.take(visibleLimit).filter {
+                    (it.name.contains(search, ignoreCase = true) || it.phone.contains(search))
                 }
                 if (shown.isEmpty() && error == null) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -359,28 +369,65 @@ private fun HomeScreen(api: PonteApi, refreshKey: Int, lifecycle: Lifecycle, onC
                         }
                     }
                 } else {
-                    LazyColumn {
+                    LazyColumn(state = listState) {
                         items(shown, key = { it.id }) { chat ->
-                            Row(Modifier.fillMaxWidth().clickable { onChat(chat) }.padding(14.dp),
-                                verticalAlignment = Alignment.CenterVertically) {
-                                Avatar(chat.name, chat, api)
-                                Spacer(Modifier.width(12.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(chat.name, fontWeight = FontWeight.SemiBold, color = Ink,
-                                            maxLines = 1, modifier = Modifier.weight(1f))
-                                        Text(chat.time.takeLast(5), color = Color.Gray, fontSize = 11.sp)
-                                    }
-                                    Spacer(Modifier.height(3.dp))
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(chat.preview, color = Color.Gray, maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis, fontSize = 13.sp,
-                                            modifier = Modifier.weight(1f))
-                                        if (chat.unread > 0) {
-                                            Spacer(Modifier.width(7.dp))
-                                            Badge(containerColor = Green) { Text(chat.unread.toString()) }
+                            Box {
+                                Row(Modifier.fillMaxWidth().combinedClickable(
+                                    onClick = { onChat(chat) },
+                                    onLongClick = { contextChat = chat }
+                                ).padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Avatar(chat.name, chat, api)
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(chat.name, fontWeight = FontWeight.SemiBold, color = Ink,
+                                                maxLines = 1, modifier = Modifier.weight(1f))
+                                            Text(chat.time.takeLast(5), color = Color.Gray, fontSize = 11.sp)
+                                        }
+                                        Spacer(Modifier.height(3.dp))
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(chat.preview, color = Color.Gray, maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis, fontSize = 13.sp,
+                                                modifier = Modifier.weight(1f))
+                                            if (chat.hasUnread) {
+                                                Spacer(Modifier.width(7.dp))
+                                                Badge(containerColor = Green) {
+                                                    Text(chat.unread.takeIf { it > 0 }?.toString() ?: "1")
+                                                }
+                                            }
                                         }
                                     }
+                                }
+                                DropdownMenu(expanded = contextChat?.id == chat.id,
+                                    onDismissRequest = { contextChat = null }) {
+                                    DropdownMenuItem(text = { Text(if (chat.archived) "Desarquivar" else "Arquivar") },
+                                        onClick = {
+                                            contextChat = null
+                                            scope.launch {
+                                                try { api.updateConversation(chat.id, if (chat.archived) "unarchive" else "archive"); onRefresh() }
+                                                catch (e: Exception) { error = e.message }
+                                            }
+                                        })
+                                    DropdownMenuItem(text = { Text("Renomear") }, onClick = {
+                                        contextChat = null
+                                        renameValue = chat.name
+                                        renameChat = chat
+                                    })
+                                    DropdownMenuItem(text = { Text("Marcar como não lida") }, onClick = {
+                                        contextChat = null
+                                        scope.launch {
+                                            try { api.updateConversation(chat.id, "unread"); onRefresh() }
+                                            catch (e: Exception) { error = e.message }
+                                        }
+                                    })
+                                    DropdownMenuItem(text = { Text(if (chat.pinned) "Desafixar do topo" else "Fixar no topo") },
+                                        onClick = {
+                                            contextChat = null
+                                            scope.launch {
+                                                try { api.updateConversation(chat.id, if (chat.pinned) "unpin" else "pin"); onRefresh() }
+                                                catch (e: Exception) { error = e.message }
+                                            }
+                                        })
                                 }
                             }
                             HorizontalDivider(thickness = 0.5.dp, color = Color(0xFFEDEDEC))
@@ -418,6 +465,27 @@ private fun HomeScreen(api: PonteApi, refreshKey: Int, lifecycle: Lifecycle, onC
                 }) { Text("Abrir conversa") }
             },
             dismissButton = { TextButton(onClick = { newChat = false }) { Text("Cancelar") } }
+        )
+    }
+    if (renameChat != null) {
+        AlertDialog(onDismissRequest = { renameChat = null },
+            title = { Text("Renomear conversa") },
+            text = {
+                OutlinedTextField(value = renameValue, onValueChange = { renameValue = it },
+                    label = { Text("Nome do contato") }, singleLine = true)
+            },
+            confirmButton = {
+                TextButton(enabled = renameValue.isNotBlank(), onClick = {
+                    val target = renameChat ?: return@TextButton
+                    val newName = renameValue.trim()
+                    renameChat = null
+                    scope.launch {
+                        try { api.updateConversation(target.id, "rename", newName); onRefresh() }
+                        catch (e: Exception) { error = e.message }
+                    }
+                }) { Text("Salvar") }
+            },
+            dismissButton = { TextButton(onClick = { renameChat = null }) { Text("Cancelar") } }
         )
     }
 }

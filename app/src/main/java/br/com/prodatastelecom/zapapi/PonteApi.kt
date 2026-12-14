@@ -32,8 +32,13 @@ data class ChatSummary(
     val windowOpen: Boolean = true,
     val hasPhoto: Boolean = false,
     val photoVersion: String = "",
-    val readThroughId: Long = 0L
-)
+    val readThroughId: Long = 0L,
+    val manualUnread: Boolean = false,
+    val archived: Boolean = false,
+    val pinned: Boolean = false
+) {
+    val hasUnread: Boolean get() = manualUnread || unread > 0
+}
 data class ChatMessage(
     val id: String,
     val text: String,
@@ -215,13 +220,9 @@ class PonteApi(private val session: SecureSession, private val settings: ServerC
             ". HTTP 302 não é sucesso de autenticação."
     }
 
-    suspend fun login(email: String, password: String, mfaCode: String = ""): LoginSession {
-        val code = mfaCode.filter(Char::isDigit)
-        if (code.isNotEmpty() && code.length != 6)
-            throw ApiException(400, "O código autenticador deve conter seis dígitos.")
+    suspend fun login(email: String, password: String): LoginSession {
         val result = request(settings.load().loginPath, "POST",
-            JSONObject().put("email", email).put("password", password)
-                .put("mfa_code", code), false)
+            JSONObject().put("email", email).put("password", password), false)
         val token = result.optString("access_token").takeIf { it.length >= 20 }
             ?: throw ApiException(502,
                 "A API não retornou access_token válido. O login do painel web não é a API móvel.")
@@ -235,22 +236,54 @@ class PonteApi(private val session: SecureSession, private val settings: ServerC
         return LoginSession(token, cacheScope)
     }
 
-    suspend fun cachedConversations(): List<ChatSummary> = withContext(Dispatchers.IO) {
-        messageCache.conversations(messageCacheKey())
+    suspend fun cachedConversations(status: String = "all", loadedLimit: Int = 50): List<ChatSummary> = withContext(Dispatchers.IO) {
+        messageCache.conversations(conversationCacheKey(messageCacheKey(), status)).take(loadedLimit.coerceAtLeast(0))
     }
 
-    suspend fun conversations(): List<ChatSummary> = withContext(Dispatchers.IO) {
-        val items = request(settings.load().conversationsPath).optJSONArray("data") ?: JSONArray()
+    suspend fun conversations(status: String = "all", loadedLimit: Int = 50): List<ChatSummary> = withContext(Dispatchers.IO) {
+        val safeStatus = status.takeIf { it in setOf("open", "unread", "closed", "archived", "all") }
+            ?: throw ApiException(400, "Filtro de conversas inválido.")
+        val path = settings.load().conversationsPath + "?status=" + safeStatus
+        val items = request(path).optJSONArray("data") ?: JSONArray()
         val conversations = (0 until items.length()).mapNotNull { i ->
             val row = items.optJSONObject(i) ?: return@mapNotNull null
+            val unreadCount = row.optInt("unread_count", row.optInt("unread_count_total", 0))
+            val manualUnread = row.optBoolean("manual_unread") ||
+                (row.optBoolean("unread") && unreadCount == 0)
             ChatSummary(row.optString("id"), row.optString("name").ifBlank { row.optString("phone") },
                 row.optString("phone"), row.optString("last_message"), row.optString("updated_at"),
-                row.optInt("unread_count"), row.optBoolean("window_open", true),
+                unreadCount, row.optBoolean("window_open", true),
                 row.optBoolean("has_photo"), row.optString("photo_version"),
-                row.optLong("read_through_id", 0L))
+                row.optLong("read_through_id", 0L), manualUnread,
+                row.optBoolean("archived") || row.optString("bucket") == "archived",
+                row.optBoolean("pinned"))
         }.filter { it.id.isNotBlank() }
-        messageCache.saveConversations(stableMessageCacheKey(), conversations)
+        messageCache.saveConversations(conversationCacheKey(stableMessageCacheKey(), safeStatus),
+            conversations.take(loadedLimit.coerceAtLeast(0)))
         conversations
+    }
+
+    suspend fun cacheLoadedConversations(status: String, conversations: List<ChatSummary>, loadedLimit: Int) =
+        withContext(Dispatchers.IO) {
+            val safeStatus = status.takeIf { it in setOf("open", "unread", "closed", "archived", "all") }
+                ?: throw ApiException(400, "Filtro de conversas inválido.")
+            messageCache.saveConversations(conversationCacheKey(stableMessageCacheKey(), safeStatus),
+                conversations.take(loadedLimit.coerceAtLeast(0)))
+        }
+
+    private fun conversationCacheKey(accountKey: String, status: String): String =
+        "$accountKey|conversation-list:${status.takeIf { it in setOf("open", "unread", "closed", "archived", "all") } ?: "open"}"
+
+    suspend fun updateConversation(conversationId: String, operation: String, displayName: String? = null) {
+        val allowed = setOf("archive", "unarchive", "rename", "unread", "pin", "unpin")
+        if (operation !in allowed) throw ApiException(400, "Ação de conversa inválida.")
+        if (operation == "rename" && displayName.isNullOrBlank())
+            throw ApiException(400, "Informe um nome para o contato.")
+        val id = URLEncoder.encode(conversationId, "UTF-8")
+        val base = settings.load().conversationsPath.trimEnd('/')
+        val body = JSONObject().put("operation", operation)
+        if (operation == "rename") body.put("display_name", displayName!!.trim())
+        request("$base/$id/actions", "POST", body)
     }
 
     private fun messageCacheKey(): String {

@@ -9,7 +9,7 @@ data class CachedMessagePage(val messages: List<ChatMessage>, val hasMore: Boole
 
 /** Stores only messages that have actually been loaded by the operator. */
 class LocalMessageCache(context: Context) : SQLiteOpenHelper(
-    context.applicationContext, "zapapi_messages.db", null, 3
+    context.applicationContext, "zapapi_messages.db", null, 4
 ) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -43,6 +43,7 @@ class LocalMessageCache(context: Context) : SQLiteOpenHelper(
             migrateCachedMedia(db)
         }
         if (oldVersion < 3) createConversationList(db)
+        if (oldVersion < 4) addConversationFlags(db)
     }
 
     private fun createConversationState(db: SQLiteDatabase) {
@@ -71,10 +72,27 @@ class LocalMessageCache(context: Context) : SQLiteOpenHelper(
                 has_photo INTEGER NOT NULL,
                 photo_version TEXT NOT NULL,
                 read_through_id INTEGER NOT NULL,
+                manual_unread INTEGER NOT NULL DEFAULT 0,
+                archived INTEGER NOT NULL DEFAULT 0,
+                pinned INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY(account_key, conversation_id)
             )""".trimIndent()
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS cached_conversations_order_idx ON cached_conversations(account_key, position)")
+    }
+
+    private fun addConversationFlags(db: SQLiteDatabase) {
+        val existing = mutableSetOf<String>()
+        db.rawQuery("PRAGMA table_info(cached_conversations)", null).use { cursor ->
+            val nameColumn = cursor.getColumnIndex("name")
+            while (cursor.moveToNext()) if (nameColumn >= 0) existing += cursor.getString(nameColumn)
+        }
+        if ("manual_unread" !in existing)
+            db.execSQL("ALTER TABLE cached_conversations ADD COLUMN manual_unread INTEGER NOT NULL DEFAULT 0")
+        if ("archived" !in existing)
+            db.execSQL("ALTER TABLE cached_conversations ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
+        if ("pinned" !in existing)
+            db.execSQL("ALTER TABLE cached_conversations ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
     }
 
     @Synchronized
@@ -82,14 +100,16 @@ class LocalMessageCache(context: Context) : SQLiteOpenHelper(
         val result = mutableListOf<ChatSummary>()
         readableDatabase.query(
             "cached_conversations",
-            arrayOf("conversation_id", "name", "phone", "preview", "updated_at", "unread", "window_open", "has_photo", "photo_version", "read_through_id"),
+            arrayOf("conversation_id", "name", "phone", "preview", "updated_at", "unread", "window_open", "has_photo", "photo_version", "read_through_id", "manual_unread", "archived", "pinned"),
             "account_key=?", arrayOf(accountKey), null, null, "position ASC"
         ).use { cursor ->
             while (cursor.moveToNext()) result += ChatSummary(
                 id = cursor.getString(0), name = cursor.getString(1), phone = cursor.getString(2),
                 preview = cursor.getString(3), time = cursor.getString(4), unread = cursor.getInt(5),
                 windowOpen = cursor.getInt(6) != 0, hasPhoto = cursor.getInt(7) != 0,
-                photoVersion = cursor.getString(8), readThroughId = cursor.getLong(9)
+                photoVersion = cursor.getString(8), readThroughId = cursor.getLong(9),
+                manualUnread = cursor.getInt(10) != 0, archived = cursor.getInt(11) != 0,
+                pinned = cursor.getInt(12) != 0
             )
         }
         return result
@@ -116,6 +136,9 @@ class LocalMessageCache(context: Context) : SQLiteOpenHelper(
                     put("has_photo", if (chat.hasPhoto) 1 else 0)
                     put("photo_version", chat.photoVersion)
                     put("read_through_id", chat.readThroughId)
+                    put("manual_unread", if (chat.manualUnread) 1 else 0)
+                    put("archived", if (chat.archived) 1 else 0)
+                    put("pinned", if (chat.pinned) 1 else 0)
                 }, SQLiteDatabase.CONFLICT_REPLACE)
             }
             db.setTransactionSuccessful()
@@ -133,6 +156,18 @@ class LocalMessageCache(context: Context) : SQLiteOpenHelper(
             listOf("messages", "conversation_state", "cached_conversations").forEach { table ->
                 db.execSQL("UPDATE OR IGNORE $table SET account_key=? WHERE account_key=?", arrayOf(newKey, oldKey))
                 db.delete(table, "account_key=?", arrayOf(oldKey))
+            }
+            val legacyListKeys = mutableListOf<String>()
+            db.rawQuery("SELECT DISTINCT account_key FROM cached_conversations WHERE account_key LIKE ?",
+                arrayOf("$oldKey|conversation-list:%")).use { cursor ->
+                while (cursor.moveToNext()) legacyListKeys += cursor.getString(0)
+            }
+            legacyListKeys.forEach { oldListKey ->
+                val suffix = oldListKey.removePrefix(oldKey)
+                val newListKey = newKey + suffix
+                db.execSQL("UPDATE OR IGNORE cached_conversations SET account_key=? WHERE account_key=?",
+                    arrayOf(newListKey, oldListKey))
+                db.delete("cached_conversations", "account_key=?", arrayOf(oldListKey))
             }
             db.setTransactionSuccessful()
         } finally {
