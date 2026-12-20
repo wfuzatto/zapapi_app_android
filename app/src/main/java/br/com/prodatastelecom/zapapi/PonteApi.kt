@@ -428,6 +428,7 @@ class PonteApi(private val session: SecureSession, private val settings: ServerC
         val normalMessages = raw.filterNot { it.contextOnly }
         val pageMessages = normalMessages.takeLast(LocalMessageCache.PAGE_SIZE)
         messageCache.save(key, conversationId, pageMessages)
+        messageCache.save(key, conversationId, contextMessages)
         val serverHasMore = result.optBoolean("has_more", normalMessages.size > LocalMessageCache.PAGE_SIZE)
         messageCache.setHasMore(key, conversationId, serverHasMore)
         val page = messageCache.latest(key, conversationId)
@@ -458,6 +459,7 @@ class PonteApi(private val session: SecureSession, private val settings: ServerC
                 }
                 val pageMessages = older.takeLast(LocalMessageCache.PAGE_SIZE)
                 messageCache.save(key, conversationId, pageMessages)
+                messageCache.save(key, conversationId, contextMessages)
                 val serverHasMore = result.optBoolean("has_more", older.size > LocalMessageCache.PAGE_SIZE)
                 messageCache.setHasMore(key, conversationId, serverHasMore)
                 MessagePage(orderMessages(pageMessages + contextMessages), serverHasMore,
