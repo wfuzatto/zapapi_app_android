@@ -382,7 +382,7 @@ private fun HomeScreen(api: PonteApi, refreshKey: Int, lifecycle: Lifecycle, onC
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Text(chat.name, fontWeight = FontWeight.SemiBold, color = Ink,
                                                 maxLines = 1, modifier = Modifier.weight(1f))
-                                            Text(chat.time.takeLast(5), color = Color.Gray, fontSize = 11.sp)
+                                            Text(formatMessageTime(chat.time), color = Color.Gray, fontSize = 11.sp)
                                         }
                                         Spacer(Modifier.height(3.dp))
                                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -941,7 +941,7 @@ private fun ChatMessageBubble(message: ChatMessage, api: PonteApi, onUnauthorize
                 horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                 CircularProgressIndicator(Modifier.size(17.dp), strokeWidth = 2.dp, color = Green)
                 Text("Carregando mensagem…", color = Ink, fontSize = 13.sp)
-                Text(message.time.takeLast(5), color = Color.Gray, fontSize = 10.sp)
+                Text(formatMessageTime(message.time), color = Color.Gray, fontSize = 10.sp)
             }
         }
         return
@@ -956,7 +956,7 @@ private fun ChatMessageBubble(message: ChatMessage, api: PonteApi, onUnauthorize
                 Text(message.text.trim().ifBlank { "[Mensagem sem texto]" }, color = Ink, fontSize = 15.sp)
                 Row(verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                    Text(message.time.takeLast(5), color = Color.Gray, fontSize = 10.sp)
+                    Text(formatMessageTime(message.time), color = Color.Gray, fontSize = 10.sp)
                     if (outbound) {
                         Spacer(Modifier.width(5.dp))
                         Text(when (message.status) {
@@ -1051,7 +1051,7 @@ private fun ChatMessageBubble(message: ChatMessage, api: PonteApi, onUnauthorize
             }
             Row(verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                Text(message.time.takeLast(5), color = Color.Gray, fontSize = 10.sp)
+                Text(formatMessageTime(message.time), color = Color.Gray, fontSize = 10.sp)
                 if (outbound) {
                     Spacer(Modifier.width(5.dp))
                     Text(when (message.status) {
