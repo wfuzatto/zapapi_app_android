@@ -36,6 +36,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -104,6 +105,7 @@ class MainActivity : ComponentActivity() {
             val scope = rememberCoroutineScope()
             var isLoggedIn by remember { mutableStateOf(session.read() != null) }
             var activeChat by remember { mutableStateOf<ChatSummary?>(null) }
+            var selectedConversationFilter by rememberSaveable { mutableStateOf(ConversationFilter.OPEN) }
             var refreshKey by remember { mutableIntStateOf(0) }
             var showSettings by remember { mutableStateOf(false) }
             val notificationPermission = rememberLauncherForActivityResult(
@@ -134,7 +136,10 @@ class MainActivity : ComponentActivity() {
                             activeChat = null
                         })
                     } else {
-                        HomeScreen(api, refreshKey, activityLifecycle, onChat = { activeChat = it },
+                        HomeScreen(api, refreshKey, activityLifecycle,
+                            conversationFilter = selectedConversationFilter,
+                            onConversationFilterChange = { selectedConversationFilter = it },
+                            onChat = { activeChat = it },
                             onRefresh = { refreshKey++ },
                             onSettings = { showSettings = true },
                             onLogout = {
@@ -239,7 +244,10 @@ private fun LoginScreen(api: PonteApi, session: SecureSession, onLogin: () -> Un
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-private fun HomeScreen(api: PonteApi, refreshKey: Int, lifecycle: Lifecycle, onChat: (ChatSummary) -> Unit,
+private fun HomeScreen(api: PonteApi, refreshKey: Int, lifecycle: Lifecycle,
+                       conversationFilter: ConversationFilter,
+                       onConversationFilterChange: (ConversationFilter) -> Unit,
+                       onChat: (ChatSummary) -> Unit,
                        onRefresh: () -> Unit, onSettings: () -> Unit,
                        onLogout: () -> Unit, onUnauthorized: () -> Unit) {
     val scope = rememberCoroutineScope()
@@ -248,7 +256,6 @@ private fun HomeScreen(api: PonteApi, refreshKey: Int, lifecycle: Lifecycle, onC
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var search by remember { mutableStateOf("") }
-    var conversationFilter by remember { mutableStateOf(ConversationFilter.OPEN) }
     var visibleLimit by remember { mutableIntStateOf(50) }
     var newChat by remember { mutableStateOf(false) }
     var newPhone by remember { mutableStateOf("") }
@@ -321,7 +328,7 @@ private fun HomeScreen(api: PonteApi, refreshKey: Int, lifecycle: Lifecycle, onC
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ConversationFilter.entries.forEach { filter ->
                     FilterChip(selected = conversationFilter == filter,
-                        onClick = { conversationFilter = filter }, label = { Text(filter.label) })
+                        onClick = { onConversationFilterChange(filter) }, label = { Text(filter.label) })
                 }
             }
             HorizontalDivider(color = Color(0xFFF0F1EF))
