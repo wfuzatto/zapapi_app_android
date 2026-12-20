@@ -958,34 +958,37 @@ private fun ChatMessageBubble(message: ChatMessage, api: PonteApi, onUnauthorize
     if (!message.hasMedia) {
         Row(Modifier.fillMaxWidth(),
             horizontalArrangement = if (outbound) Arrangement.End else Arrangement.Start) {
-            Column(Modifier.widthIn(max = 305.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(if (outbound) LightGreen else Color.White)
-                .padding(horizontal = 12.dp, vertical = 8.dp)) {
-                if (message.contextOnly) {
-                    Text("Mensagem original da reação, fora das mais recentes",
-                        color = Color.Gray, fontSize = 10.sp, fontWeight = FontWeight.Medium)
-                    Spacer(Modifier.height(3.dp))
-                }
-                Text(message.text.trim().ifBlank { "[Mensagem sem texto]" }, color = Ink, fontSize = 15.sp)
-                Row(verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                    Text(formatMessageTime(message.time), color = Color.Gray, fontSize = 10.sp)
-                    if (outbound) {
-                        Spacer(Modifier.width(5.dp))
-                        Text(when (message.status) {
-                            "read" -> "✓✓"
-                            "delivered" -> "✓✓"
-                            else -> "✓"
-                        }, color = if (message.status == "read") Green else Color.Gray, fontSize = 12.sp)
+            Box(Modifier.widthIn(max = 305.dp)) {
+                Column(Modifier.padding(bottom = if (message.reactions.isNotEmpty()) 12.dp else 0.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (outbound) LightGreen else Color.White)
+                    .padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    if (message.contextOnly) {
+                        Text("Mensagem original da reação, fora das mais recentes",
+                            color = Color.Gray, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.height(3.dp))
+                    }
+                    Text(message.text.trim().ifBlank { "[Mensagem sem texto]" }, color = Ink, fontSize = 15.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                        Text(formatMessageTime(message.time), color = Color.Gray, fontSize = 10.sp)
+                        if (outbound) {
+                            Spacer(Modifier.width(5.dp))
+                            Text(when (message.status) {
+                                "read" -> "✓✓"
+                                "delivered" -> "✓✓"
+                                else -> "✓"
+                            }, color = if (message.status == "read") Green else Color.Gray, fontSize = 12.sp)
+                        }
+                    }
+                    if (message.type == "reaction" && message.reactionTargetId.isNotBlank() &&
+                        !message.reactionTargetVisible) {
+                        Text("Mensagem original não encontrada no histórico salvo",
+                            color = Color.Gray, fontSize = 10.sp)
                     }
                 }
-                MessageReactionChips(message.reactions, outbound)
-                if (message.type == "reaction" && message.reactionTargetId.isNotBlank() &&
-                    !message.reactionTargetVisible) {
-                    Text("Mensagem original não encontrada no histórico salvo",
-                        color = Color.Gray, fontSize = 10.sp)
-                }
+                MessageReactionChips(message.reactions,
+                    Modifier.align(Alignment.BottomStart).padding(start = 10.dp))
             }
         }
         return
@@ -1022,92 +1025,95 @@ private fun ChatMessageBubble(message: ChatMessage, api: PonteApi, onUnauthorize
     val mediaCaption = if (kind != null) mediaCaption(body, kind, message.mediaFilename) else body
     Row(Modifier.fillMaxWidth(),
         horizontalArrangement = if (outbound) Arrangement.End else Arrangement.Start) {
-        Column(Modifier.widthIn(max = 305.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (outbound) LightGreen else Color.White)
-            .padding(horizontal = 12.dp, vertical = 8.dp)) {
-            if (message.contextOnly) {
-                Text("Mensagem original da reação, fora das mais recentes",
-                    color = Color.Gray, fontSize = 10.sp, fontWeight = FontWeight.Medium)
-                Spacer(Modifier.height(3.dp))
-            }
-            if (titleAndIcon != null) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(titleAndIcon.first, contentDescription = null, tint = Green,
-                        modifier = Modifier.size(22.dp))
-                    Spacer(Modifier.width(7.dp))
-                    Text(when (kind) {
-                        "image" -> "Imagem recebida"
-                        "audio" -> "Áudio recebido"
-                        "video" -> "Vídeo recebido"
-                        "sticker" -> "Sticker recebido"
-                        else -> message.mediaFilename.ifBlank { "Documento recebido" }
-                    }, color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Box(Modifier.widthIn(max = 305.dp)) {
+            Column(Modifier.padding(bottom = if (message.reactions.isNotEmpty()) 12.dp else 0.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(if (outbound) LightGreen else Color.White)
+                .padding(horizontal = 12.dp, vertical = 8.dp)) {
+                if (message.contextOnly) {
+                    Text("Mensagem original da reação, fora das mais recentes",
+                        color = Color.Gray, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.height(3.dp))
                 }
-                Spacer(Modifier.height(6.dp))
-                when {
-                    !message.hasMedia -> Text("Arquivo de mídia indisponível nesta mensagem.",
-                        color = Color.Gray, fontSize = 12.sp)
-                    loading -> Row(verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                        Text("Carregando anexo…", color = Color.Gray, fontSize = 12.sp)
+                if (titleAndIcon != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(titleAndIcon.first, contentDescription = null, tint = Green,
+                            modifier = Modifier.size(22.dp))
+                        Spacer(Modifier.width(7.dp))
+                        Text(when (kind) {
+                            "image" -> "Imagem recebida"
+                            "audio" -> "Áudio recebido"
+                            "video" -> "Vídeo recebido"
+                            "sticker" -> "Sticker recebido"
+                            else -> message.mediaFilename.ifBlank { "Documento recebido" }
+                        }, color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    mediaError != null -> Column {
-                        Text(mediaError.orEmpty(), color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
-                        TextButton(onClick = { retry++ }, contentPadding = PaddingValues(horizontal = 4.dp)) {
-                            Text("Tentar novamente")
+                    Spacer(Modifier.height(6.dp))
+                    when {
+                        !message.hasMedia -> Text("Arquivo de mídia indisponível nesta mensagem.",
+                            color = Color.Gray, fontSize = 12.sp)
+                        loading -> Row(verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Text("Carregando anexo…", color = Color.Gray, fontSize = 12.sp)
+                        }
+                        mediaError != null -> Column {
+                            Text(mediaError.orEmpty(), color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                            TextButton(onClick = { retry++ }, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                                Text("Tentar novamente")
+                            }
+                        }
+                        attachment != null -> when (kind) {
+                            "image", "sticker" -> ImageMessageContent(attachment!!, kind == "sticker")
+                            "audio" -> AudioMessageContent(attachment!!)
+                            "video" -> VideoMessageContent(attachment!!, isInbound = !outbound)
+                            else -> OpenDocumentButton(attachment!!)
                         }
                     }
-                    attachment != null -> when (kind) {
-                        "image", "sticker" -> ImageMessageContent(attachment!!, kind == "sticker")
-                        "audio" -> AudioMessageContent(attachment!!)
-                        "video" -> VideoMessageContent(attachment!!, isInbound = !outbound)
-                        else -> OpenDocumentButton(attachment!!)
+                    if (mediaCaption.isNotBlank()) {
+                        Spacer(Modifier.height(5.dp))
+                        Text(mediaCaption, color = Ink, fontSize = 14.sp)
+                    }
+                } else {
+                    Text(body.ifBlank { "[Mensagem sem texto]" }, color = Ink, fontSize = 15.sp)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                    Text(formatMessageTime(message.time), color = Color.Gray, fontSize = 10.sp)
+                    if (outbound) {
+                        Spacer(Modifier.width(5.dp))
+                        Text(when (message.status) {
+                            "read" -> "✓✓"
+                            "delivered" -> "✓✓"
+                            else -> "✓"
+                        }, color = if (message.status == "read") Green else Color.Gray, fontSize = 12.sp)
                     }
                 }
-                if (mediaCaption.isNotBlank()) {
-                    Spacer(Modifier.height(5.dp))
-                    Text(mediaCaption, color = Ink, fontSize = 14.sp)
-                }
-            } else {
-                Text(body.ifBlank { "[Mensagem sem texto]" }, color = Ink, fontSize = 15.sp)
-            }
-            Row(verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                Text(formatMessageTime(message.time), color = Color.Gray, fontSize = 10.sp)
-                if (outbound) {
-                    Spacer(Modifier.width(5.dp))
-                    Text(when (message.status) {
-                        "read" -> "✓✓"
-                        "delivered" -> "✓✓"
-                        else -> "✓"
-                    }, color = if (message.status == "read") Green else Color.Gray, fontSize = 12.sp)
+                if (message.type == "reaction" && message.reactionTargetId.isNotBlank() &&
+                    !message.reactionTargetVisible) {
+                    Text("Mensagem original não encontrada no histórico salvo",
+                        color = Color.Gray, fontSize = 10.sp)
                 }
             }
-            MessageReactionChips(message.reactions, outbound)
-            if (message.type == "reaction" && message.reactionTargetId.isNotBlank() &&
-                !message.reactionTargetVisible) {
-                Text("Mensagem original não encontrada no histórico salvo",
-                    color = Color.Gray, fontSize = 10.sp)
-            }
+            MessageReactionChips(message.reactions,
+                Modifier.align(Alignment.BottomStart).padding(start = 10.dp))
         }
     }
 }
 
 @Composable
-private fun MessageReactionChips(reactions: List<MessageReaction>, outbound: Boolean) {
+private fun MessageReactionChips(reactions: List<MessageReaction>, modifier: Modifier = Modifier) {
     if (reactions.isEmpty()) return
     val total = reactions.sumOf { it.count }
-    Spacer(Modifier.height(4.dp))
-    Row(Modifier.fillMaxWidth(),
-        horizontalArrangement = if (outbound) Arrangement.End else Arrangement.Start,
+    Row(modifier.clip(RoundedCornerShape(16.dp)).background(Color.White)
+        .padding(horizontal = 4.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically,
-        ) {
+    ) {
         reactions.forEach { reaction ->
             Text(reaction.emoji,
-                modifier = Modifier.clip(RoundedCornerShape(16.dp))
+                modifier = Modifier.clip(RoundedCornerShape(14.dp))
                     .background(if (reaction.mine) Color(0xFFE0F3E8) else Color(0xFFF5F7F5))
                     .padding(horizontal = 5.dp, vertical = 2.dp),
                 fontSize = 13.sp)
