@@ -554,7 +554,16 @@ private fun ChatScreen(chat: ChatSummary, api: PonteApi, lifecycle: Lifecycle,
     var showInfo by remember(chat.id) { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val visibleMessages = remember(messages) {
-        messages.filterNot { it.type == "reaction" && it.reactionTargetVisible }
+        val loadedWhatsAppIds = messages.asSequence()
+            .filter { it.type != "reaction" }
+            .map { it.serverMessageId.trim() }
+            .filter { it.isNotBlank() }
+            .toSet()
+        messages.filterNot { message ->
+            message.type == "reaction" &&
+                (message.reactionTargetVisible ||
+                    (message.reactionTargetId.isNotBlank() && message.reactionTargetId in loadedWhatsAppIds))
+        }
     }
     val latestInboundMessageId = messages.asSequence()
         .filter { it.direction == "inbound" }
@@ -988,7 +997,8 @@ private fun ChatMessageBubble(message: ChatMessage, api: PonteApi, onUnauthorize
                     }
                 }
                 MessageReactionChips(message.reactions,
-                    Modifier.align(Alignment.BottomStart).padding(start = 10.dp))
+                    Modifier.align(if (outbound) Alignment.BottomEnd else Alignment.BottomStart)
+                        .padding(horizontal = 10.dp))
             }
         }
         return
@@ -1097,7 +1107,8 @@ private fun ChatMessageBubble(message: ChatMessage, api: PonteApi, onUnauthorize
                 }
             }
             MessageReactionChips(message.reactions,
-                Modifier.align(Alignment.BottomStart).padding(start = 10.dp))
+                Modifier.align(if (outbound) Alignment.BottomEnd else Alignment.BottomStart)
+                    .padding(horizontal = 10.dp))
         }
     }
 }

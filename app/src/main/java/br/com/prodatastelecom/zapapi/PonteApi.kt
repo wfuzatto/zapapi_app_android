@@ -412,6 +412,7 @@ class PonteApi(private val session: SecureSession, private val settings: ServerC
             row.optString("id").takeIf { it.isNotBlank() }?.let { id ->
                 ChatMessage(id, text, row.optString("direction"), row.optString("created_at"),
                     row.optString("status"), type, hasMedia, mime, filename,
+                    serverMessageId = row.optString("whatsapp_id"),
                     reactions = reactions,
                     reactionTargetId = row.optString("reaction_target_id"),
                     reactionTargetVisible = row.optBoolean("reaction_target_visible", false),
