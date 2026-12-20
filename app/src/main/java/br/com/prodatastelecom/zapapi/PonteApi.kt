@@ -76,6 +76,16 @@ data class MessageTemplate(
 data class MediaAttachment(val file: File, val mimeType: String, val filename: String)
 class ApiException(val httpStatus: Int, message: String): Exception(message)
 data class LoginSession(val accessToken: String, val cacheScope: String)
+data class TenantSummary(
+    val name: String,
+    val slug: String,
+    val planName: String,
+    val subscriptionStatus: String,
+    val maxNumbers: Int,
+    val activeNumbers: Int,
+    val contacts: Int,
+    val messagesLast30Days: Int
+)
 
 /** A sessão do backend NÃO é um token Meta e não sai do app para outros hosts. */
 class SecureSession(context: Context) {
@@ -239,6 +249,22 @@ class PonteApi(private val session: SecureSession, private val settings: ServerC
             .digest("${cfg.baseUrl.lowercase()}|${cfg.apiPrefix}|${cfg.workspace}|$tenant".toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
         return LoginSession(token, cacheScope)
+    }
+
+    suspend fun tenantSummary(): TenantSummary {
+        val result = request("tenant-summary")
+        val tenant = result.optJSONObject("tenant") ?: JSONObject()
+        val stats = result.optJSONObject("statistics") ?: JSONObject()
+        return TenantSummary(
+            name = tenant.optString("name").ifBlank { result.optString("company").ifBlank { "Sua empresa" } },
+            slug = tenant.optString("slug").ifBlank { result.optString("tenant_slug") },
+            planName = tenant.optString("plan_name").ifBlank { "Não informado" },
+            subscriptionStatus = tenant.optString("subscription_status").ifBlank { "unknown" },
+            maxNumbers = tenant.optInt("max_numbers", 0).coerceAtLeast(0),
+            activeNumbers = stats.optInt("active_numbers", 0).coerceAtLeast(0),
+            contacts = stats.optInt("contacts", 0).coerceAtLeast(0),
+            messagesLast30Days = stats.optInt("messages_last_30_days", 0).coerceAtLeast(0)
+        )
     }
 
     suspend fun cachedConversations(status: String = "all", loadedLimit: Int = 50): List<ChatSummary> = withContext(Dispatchers.IO) {

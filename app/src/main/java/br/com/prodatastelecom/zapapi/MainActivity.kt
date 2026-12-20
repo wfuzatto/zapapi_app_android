@@ -107,7 +107,6 @@ class MainActivity : ComponentActivity() {
             var activeChat by remember { mutableStateOf<ChatSummary?>(null) }
             var selectedConversationFilter by rememberSaveable { mutableStateOf(ConversationFilter.OPEN) }
             var refreshKey by remember { mutableIntStateOf(0) }
-            var showSettings by remember { mutableStateOf(false) }
             val notificationPermission = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestPermission()
             ) { }
@@ -126,8 +125,7 @@ class MainActivity : ComponentActivity() {
             )) {
                 Surface(Modifier.fillMaxSize().safeDrawingPadding(), color = Color.White) {
                     if (!isLoggedIn) {
-                        LoginScreen(api, session, onLogin = { isLoggedIn = true },
-                            onSettings = { showSettings = true })
+                        LoginScreen(api, session, onLogin = { isLoggedIn = true })
                     } else if (activeChat != null) {
                         val chat = activeChat!!
                         ChatScreen(chat, api, activityLifecycle, onBack = { activeChat = null }, onUnauthorized = {
@@ -141,7 +139,6 @@ class MainActivity : ComponentActivity() {
                             onConversationFilterChange = { selectedConversationFilter = it },
                             onChat = { activeChat = it },
                             onRefresh = { refreshKey++ },
-                            onSettings = { showSettings = true },
                             onLogout = {
                                 scope.launch {
                                     try { api.logout() } catch (_: Exception) { session.clear() }
@@ -154,37 +151,13 @@ class MainActivity : ComponentActivity() {
                             })
                     }
                 }
-                if (showSettings) {
-                    ServerSettingsSheet(
-                        initial = configs.load(),
-                        api = api,
-                        onDismiss = { showSettings = false },
-                        onSave = { newConfig ->
-                            val oldConfig = configs.load().normalized()
-                            val savedConfig = newConfig.normalized()
-                            val identityChanged = oldConfig.baseUrl != savedConfig.baseUrl ||
-                                oldConfig.apiPrefix != savedConfig.apiPrefix ||
-                                oldConfig.workspace != savedConfig.workspace
-                            configs.save(savedConfig)
-                            if (identityChanged) {
-                                // Never reuse a session/cache across a different server or tenant.
-                                api.clearMessageCache()
-                                session.clear()
-                                isLoggedIn = false
-                                activeChat = null
-                            }
-                            refreshKey++
-                            showSettings = false
-                        }
-                    )
-                }
             }
         }
     }
 }
 
 @Composable
-private fun LoginScreen(api: PonteApi, session: SecureSession, onLogin: () -> Unit, onSettings: () -> Unit) {
+private fun LoginScreen(api: PonteApi, session: SecureSession, onLogin: () -> Unit) {
     val scope = rememberCoroutineScope()
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -233,11 +206,6 @@ private fun LoginScreen(api: PonteApi, session: SecureSession, onLogin: () -> Un
         Spacer(Modifier.height(15.dp))
         Text("Entre com sua conta ZapApi. O token da Meta permanece protegido no servidor.",
             fontSize = 12.sp, color = Color.Gray)
-        Spacer(Modifier.height(6.dp))
-        Text("Servidor: " + api.currentServer(), fontSize = 11.sp, color = Color.Gray)
-    }
-    IconButton(onClick = onSettings, modifier = Modifier.align(Alignment.TopEnd).padding(16.dp)) {
-        Icon(Icons.Default.Settings, contentDescription = "Configurações do servidor", tint = Green)
     }
     }
 }
@@ -248,7 +216,7 @@ private fun HomeScreen(api: PonteApi, refreshKey: Int, lifecycle: Lifecycle,
                        conversationFilter: ConversationFilter,
                        onConversationFilterChange: (ConversationFilter) -> Unit,
                        onChat: (ChatSummary) -> Unit,
-                       onRefresh: () -> Unit, onSettings: () -> Unit,
+                       onRefresh: () -> Unit,
                        onLogout: () -> Unit, onUnauthorized: () -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -311,7 +279,6 @@ private fun HomeScreen(api: PonteApi, refreshKey: Int, lifecycle: Lifecycle,
                 verticalAlignment = Alignment.CenterVertically) {
                 Text("ZapApi", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 27.sp, modifier = Modifier.weight(1f))
                 IconButton(onClick = onRefresh) { Icon(Icons.Default.Refresh, "Atualizar", tint=Color.White) }
-                IconButton(onClick = onSettings) { Icon(Icons.Default.Settings, "Configurações do servidor", tint=Color.White) }
                 Box {
                     IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "Mais opções", tint=Color.White) }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -352,7 +319,7 @@ private fun HomeScreen(api: PonteApi, refreshKey: Int, lifecycle: Lifecycle,
     }) { padding ->
         if(tab!=0) {
             Box(Modifier.padding(padding).fillMaxSize()){
-                ZapExtras(tab,api,onChat,onSettings)
+                ZapExtras(tab,api,onChat)
             }
         } else Column(Modifier.padding(padding).fillMaxSize()) {
             if (error != null) {

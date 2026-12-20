@@ -2,12 +2,15 @@ package br.com.prodatastelecom.zapapi
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -23,17 +26,21 @@ private val ZapGreen=Color(0xFF087B61)
 private val ZapInk=Color(0xFF193D31)
 
 @Composable
-fun ZapExtras(tab:Int,api:PonteApi,onChat:(ChatSummary)->Unit,onSettings:()->Unit) {
+fun ZapExtras(tab:Int,api:PonteApi,onChat:(ChatSummary)->Unit) {
     var conversations by remember { mutableStateOf<List<ChatSummary>>(emptyList()) }
+    var tenantSummary by remember { mutableStateOf<TenantSummary?>(null) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(tab) {
+    var reloadKey by remember { mutableIntStateOf(0) }
+    LaunchedEffect(tab, reloadKey) {
         error=null
-        if (tab == 1) {
-            loading=true
-            try { conversations=api.conversations() }
-            catch(e:Exception) { error=e.message }
-            finally { loading=false }
+        if (tab == 1 || tab == 3) {
+            loading = true
+            try {
+                if (tab == 1) conversations=api.conversations()
+                else tenantSummary=api.tenantSummary()
+            } catch(e:Exception) { error=e.message ?: "Não foi possível carregar os dados." }
+            finally { loading = false }
         }
     }
     Column(Modifier.fillMaxSize().background(Color(0xFFF6FAF7)).padding(16.dp)) {
@@ -70,33 +77,118 @@ fun ZapExtras(tab:Int,api:PonteApi,onChat:(ChatSummary)->Unit,onSettings:()->Uni
                     "Abra a conversa do contato e toque no ícone de documento. Fora da janela de 24 horas, o app mostra o botão para enviar um template aprovado.")
             }
             else -> {
-                Text("Configurações",fontSize=22.sp,fontWeight=FontWeight.Bold,color=ZapInk)
-                Spacer(Modifier.height(14.dp))
-                Card(colors=CardDefaults.cardColors(containerColor=Color.White),
-                    shape=RoundedCornerShape(16.dp)) {
-                    Column(Modifier.fillMaxWidth().padding(18.dp)) {
-                        Row(verticalAlignment=Alignment.CenterVertically) {
-                            Icon(Icons.Default.VerifiedUser,null,tint=ZapGreen)
-                            Spacer(Modifier.width(8.dp))
-                            Text("ZapApi Messenger",fontWeight=FontWeight.Bold,color=ZapInk)
-                        }
-                        Text("Conexão segura com seu tenant.",color=Color.Gray,fontSize=13.sp)
-                        HorizontalDivider(Modifier.padding(vertical=12.dp))
-                        Text("O app móvel usa o número conectado ao tenant.")
-                        Spacer(Modifier.height(13.dp))
-                        OutlinedButton(onClick=onSettings,modifier=Modifier.fillMaxWidth()) {
-                            Icon(Icons.Default.Settings,null)
-                            Spacer(Modifier.width(7.dp))
-                            Text("Servidor e endpoints")
-                        }
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                    Text("Mais",fontSize=22.sp,fontWeight=FontWeight.Bold,color=ZapInk)
+                    Text("Informações da sua empresa e uso do ZapApi",color=Color.Gray,fontSize=12.sp)
+                    Spacer(Modifier.height(14.dp))
+                    if (loading && tenantSummary == null) {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
                     }
+                    if (error != null) {
+                        Text(error.orEmpty(),color=MaterialTheme.colorScheme.error)
+                        TextButton(onClick={reloadKey++}) { Text("Tentar novamente") }
+                    }
+                    val summary = tenantSummary
+                    if (summary != null) {
+                        Card(colors=CardDefaults.cardColors(containerColor=Color.White),
+                            shape=RoundedCornerShape(16.dp)) {
+                            Column(Modifier.fillMaxWidth().padding(18.dp)) {
+                                Row(verticalAlignment=Alignment.CenterVertically) {
+                                    Box(Modifier.size(46.dp).clip(CircleShape).background(Color(0xFFDAF3E5)),
+                                        contentAlignment=Alignment.Center) {
+                                        Icon(Icons.Default.Business,null,tint=ZapGreen)
+                                    }
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(summary.name,fontWeight=FontWeight.Bold,color=ZapInk,fontSize=18.sp)
+                                        if(summary.slug.isNotBlank())
+                                            Text("Identificador: ${summary.slug}",color=Color.Gray,fontSize=12.sp)
+                                    }
+                                }
+                                HorizontalDivider(Modifier.padding(vertical=14.dp))
+                                SummaryInfoRow("Plano",summary.planName)
+                                Spacer(Modifier.height(9.dp))
+                                SummaryInfoRow("Assinatura",subscriptionLabel(summary.subscriptionStatus))
+                            }
+                        }
+                        Spacer(Modifier.height(16.dp))
+                        Text("Uso da conta",fontSize=17.sp,fontWeight=FontWeight.Bold,color=ZapInk)
+                        Text("Dados consolidados pelo ZapApi",color=Color.Gray,fontSize=12.sp)
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                            SummaryStatCard(
+                                title="Números ativos",
+                                value=summary.activeNumbers.toString(),
+                                detail=if(summary.maxNumbers>0) "Limite do plano: ${summary.maxNumbers}" else "Conectados à empresa",
+                                icon=Icons.Default.Smartphone,
+                                modifier=Modifier.weight(1f)
+                            )
+                            SummaryStatCard(
+                                title="Contatos",
+                                value=summary.contacts.toString(),
+                                detail="Registrados no tenant",
+                                icon=Icons.Default.People,
+                                modifier=Modifier.weight(1f)
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        SummaryStatCard(
+                            title="Mensagens nos últimos 30 dias",
+                            value=summary.messagesLast30Days.toString(),
+                            detail="Mensagens registradas em todos os números ativos e anteriores",
+                            icon=Icons.AutoMirrored.Filled.Chat,
+                            modifier=Modifier.fillMaxWidth()
+                        )
+                    } else if (!loading && error == null) {
+                        Text("As informações da empresa não estão disponíveis.",color=Color.Gray)
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Text("As informações e estatísticas são vinculadas à sua conta e carregadas do servidor.",
+                        color=Color.Gray,fontSize=12.sp)
                 }
-                Spacer(Modifier.height(12.dp))
-                Text("Firebase preparado. O push requer configuração de envio FCM no backend.",
-                    color=Color.Gray,fontSize=12.sp)
             }
         }
     }
+}
+
+@Composable
+private fun SummaryInfoRow(label:String,value:String) {
+    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,
+        verticalAlignment=Alignment.CenterVertically) {
+        Text(label,color=Color.Gray,fontSize=13.sp)
+        Text(value,color=ZapInk,fontWeight=FontWeight.SemiBold,fontSize=13.sp)
+    }
+}
+
+@Composable
+private fun SummaryStatCard(
+    title:String,
+    value:String,
+    detail:String,
+    icon:androidx.compose.ui.graphics.vector.ImageVector,
+    modifier:Modifier=Modifier
+) {
+    Card(modifier=modifier,colors=CardDefaults.cardColors(containerColor=Color.White),
+        shape=RoundedCornerShape(15.dp)) {
+        Column(Modifier.fillMaxWidth().padding(14.dp)) {
+            Row(verticalAlignment=Alignment.CenterVertically) {
+                Icon(icon,null,tint=ZapGreen,modifier=Modifier.size(19.dp))
+                Spacer(Modifier.width(7.dp))
+                Text(title,color=Color.Gray,fontSize=12.sp,fontWeight=FontWeight.Medium)
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(value,color=ZapInk,fontWeight=FontWeight.Bold,fontSize=23.sp)
+            Text(detail,color=Color.Gray,fontSize=11.sp)
+        }
+    }
+}
+
+private fun subscriptionLabel(value:String):String = when(value.lowercase()) {
+    "active" -> "Ativa"
+    "pending_activation" -> "Aguardando ativação"
+    "suspended" -> "Suspensa"
+    "cancelled" -> "Cancelada"
+    else -> "Não informado"
 }
 
 @Composable
