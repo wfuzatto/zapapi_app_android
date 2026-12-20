@@ -4,12 +4,14 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import org.json.JSONArray
+import org.json.JSONObject
 
 data class CachedMessagePage(val messages: List<ChatMessage>, val hasMore: Boolean)
 
 /** Stores only messages that have actually been loaded by the operator. */
 class LocalMessageCache(context: Context) : SQLiteOpenHelper(
-    context.applicationContext, "zapapi_messages.db", null, 4
+    context.applicationContext, "zapapi_messages.db", null, 5
 ) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -27,6 +29,10 @@ class LocalMessageCache(context: Context) : SQLiteOpenHelper(
                 media_mime TEXT NOT NULL,
                 media_filename TEXT NOT NULL,
                 is_pending INTEGER NOT NULL DEFAULT 0,
+                reactions_json TEXT NOT NULL DEFAULT '[]',
+                reaction_target_id TEXT NOT NULL DEFAULT '',
+                reaction_target_visible INTEGER NOT NULL DEFAULT 0,
+                context_only INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY(account_key, conversation_id, message_id)
             )""".trimIndent()
         )
@@ -44,6 +50,7 @@ class LocalMessageCache(context: Context) : SQLiteOpenHelper(
         }
         if (oldVersion < 3) createConversationList(db)
         if (oldVersion < 4) addConversationFlags(db)
+        if (oldVersion < 5) addReactionColumns(db)
     }
 
     private fun createConversationState(db: SQLiteDatabase) {
@@ -94,6 +101,39 @@ class LocalMessageCache(context: Context) : SQLiteOpenHelper(
         if ("pinned" !in existing)
             db.execSQL("ALTER TABLE cached_conversations ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
     }
+
+    private fun addReactionColumns(db: SQLiteDatabase) {
+        val existing = mutableSetOf<String>()
+        db.rawQuery("PRAGMA table_info(messages)", null).use { cursor ->
+            val nameColumn = cursor.getColumnIndex("name")
+            while (cursor.moveToNext()) if (nameColumn >= 0) existing += cursor.getString(nameColumn)
+        }
+        if ("reactions_json" !in existing)
+            db.execSQL("ALTER TABLE messages ADD COLUMN reactions_json TEXT NOT NULL DEFAULT '[]'")
+        if ("reaction_target_id" !in existing)
+            db.execSQL("ALTER TABLE messages ADD COLUMN reaction_target_id TEXT NOT NULL DEFAULT ''")
+        if ("reaction_target_visible" !in existing)
+            db.execSQL("ALTER TABLE messages ADD COLUMN reaction_target_visible INTEGER NOT NULL DEFAULT 0")
+        if ("context_only" !in existing)
+            db.execSQL("ALTER TABLE messages ADD COLUMN context_only INTEGER NOT NULL DEFAULT 0")
+    }
+
+    private fun reactionsJson(reactions: List<MessageReaction>): String = JSONArray().apply {
+        reactions.forEach { reaction ->
+            put(JSONObject().put("emoji", reaction.emoji).put("count", reaction.count).put("mine", reaction.mine))
+        }
+    }.toString()
+
+    private fun parseReactions(raw: String): List<MessageReaction> = try {
+        val items = JSONArray(raw)
+        (0 until items.length()).mapNotNull { index ->
+            val item = items.optJSONObject(index) ?: return@mapNotNull null
+            val emoji = item.optString("emoji").trim()
+            if (emoji.isBlank()) null else MessageReaction(
+                emoji, item.optInt("count", 1).coerceAtLeast(1), item.optBoolean("mine", false)
+            )
+        }
+    } catch (_: Exception) { emptyList() }
 
     @Synchronized
     fun conversations(accountKey: String): List<ChatSummary> {
@@ -215,8 +255,20 @@ class LocalMessageCache(context: Context) : SQLiteOpenHelper(
                     put("media_mime", message.mediaMime)
                     put("media_filename", message.mediaFilename)
                     put("is_pending", 0)
+                    put("reactions_json", reactionsJson(message.reactions))
+                    put("reaction_target_id", message.reactionTargetId)
+                    put("reaction_target_visible", if (message.reactionTargetVisible) 1 else 0)
+                    put("context_only", 0)
                 }
-                db.insertWithOnConflict("messages", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+                if (message.contextOnly) {
+                    // Context rows can refresh reactions on a loaded target without
+                    // adding an out-of-page message to the local history cache.
+                    db.update("messages", values,
+                        "account_key=? AND conversation_id=? AND message_id=? AND is_pending=0",
+                        arrayOf(accountKey, conversationId, message.id))
+                } else {
+                    db.insertWithOnConflict("messages", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+                }
             }
             db.setTransactionSuccessful()
         } finally {
@@ -241,6 +293,10 @@ class LocalMessageCache(context: Context) : SQLiteOpenHelper(
             put("media_mime", "")
             put("media_filename", "")
             put("is_pending", 1)
+                    put("reactions_json", "[]")
+                    put("reaction_target_id", "")
+                    put("reaction_target_visible", 0)
+                    put("context_only", 0)
         }
         writableDatabase.insertWithOnConflict("messages", null, values, SQLiteDatabase.CONFLICT_REPLACE)
     }
@@ -270,7 +326,11 @@ class LocalMessageCache(context: Context) : SQLiteOpenHelper(
                 mediaMime = cursor.getString(9),
                 mediaFilename = cursor.getString(10),
                 isPending = true,
-                serverMessageId = cursor.getString(11)
+                serverMessageId = cursor.getString(11),
+                reactions = parseReactions(cursor.getString(13)),
+                reactionTargetId = cursor.getString(14),
+                reactionTargetVisible = cursor.getInt(15) != 0,
+                contextOnly = cursor.getInt(16) != 0
             )
         }
         return pending
@@ -325,7 +385,11 @@ class LocalMessageCache(context: Context) : SQLiteOpenHelper(
                     type = cursor.getString(7),
                     hasMedia = cursor.getInt(8) != 0,
                     mediaMime = cursor.getString(9),
-                    mediaFilename = cursor.getString(10)
+                    mediaFilename = cursor.getString(10),
+                    reactions = parseReactions(cursor.getString(13)),
+                    reactionTargetId = cursor.getString(14),
+                    reactionTargetVisible = cursor.getInt(15) != 0,
+                    contextOnly = cursor.getInt(16) != 0
                 )
             }
         }
@@ -352,7 +416,8 @@ class LocalMessageCache(context: Context) : SQLiteOpenHelper(
         private val COLUMNS = arrayOf(
             "account_key", "conversation_id", "message_id", "text", "direction",
         "message_time", "status", "type", "has_media", "media_mime", "media_filename",
-        "server_message_id", "is_pending"
+        "server_message_id", "is_pending", "reactions_json", "reaction_target_id",
+        "reaction_target_visible", "context_only"
         )
     }
 }

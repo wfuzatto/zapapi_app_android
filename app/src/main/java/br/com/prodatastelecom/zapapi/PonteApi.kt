@@ -50,8 +50,13 @@ data class ChatMessage(
     val mediaMime: String = "",
     val mediaFilename: String = "",
     val isPending: Boolean = false,
-    val serverMessageId: String = ""
+    val serverMessageId: String = "",
+    val reactions: List<MessageReaction> = emptyList(),
+    val reactionTargetId: String = "",
+    val reactionTargetVisible: Boolean = false,
+    val contextOnly: Boolean = false
 )
+data class MessageReaction(val emoji: String, val count: Int, val mine: Boolean)
 data class MessagePage(
     val messages: List<ChatMessage>,
     val hasMore: Boolean,
@@ -320,11 +325,17 @@ class PonteApi(private val session: SecureSession, private val settings: ServerC
 
     fun clearMessageCache() = messageCache.clearAll()
 
+    private fun orderMessages(messages: List<ChatMessage>): List<ChatMessage> =
+        messages.distinctBy { it.id }.sortedWith(
+            compareBy<ChatMessage> { it.contextOnly }
+                .thenBy { it.id.toLongOrNull() ?: Long.MAX_VALUE }
+        )
+
     suspend fun cachedLatestMessages(conversationId: String): MessagePage = withContext(Dispatchers.IO) {
         val key = messageCacheKey()
         val page = messageCache.latest(key, conversationId)
         val pending = messageCache.pending(key, conversationId)
-        MessagePage((page.messages + pending).sortedBy { it.id.toLongOrNull() ?: Long.MAX_VALUE }, page.hasMore)
+        MessagePage(orderMessages(page.messages + pending), page.hasMore)
     }
 
     suspend fun cachePendingMessage(conversationId: String, message: ChatMessage) = withContext(Dispatchers.IO) {
@@ -388,9 +399,23 @@ class PonteApi(private val session: SecureSession, private val settings: ServerC
                 type in setOf("image", "audio", "video", "sticker", "document")
             val filename = firstNonBlank(row, "media_filename", "filename", "file_name")
                 .ifBlank { media?.let { firstNonBlank(it, "filename", "file_name", "name") }.orEmpty() }
+            val reactionsJson = row.optJSONArray("reactions") ?: JSONArray()
+            val reactions = (0 until reactionsJson.length()).mapNotNull { index ->
+                val reaction = reactionsJson.optJSONObject(index) ?: return@mapNotNull null
+                val emoji = reaction.optString("emoji").trim()
+                if (emoji.isBlank()) null else MessageReaction(
+                    emoji = emoji,
+                    count = reaction.optInt("count", 1).coerceAtLeast(1),
+                    mine = reaction.optBoolean("mine", false)
+                )
+            }
             row.optString("id").takeIf { it.isNotBlank() }?.let { id ->
                 ChatMessage(id, text, row.optString("direction"), row.optString("created_at"),
-                    row.optString("status"), type, hasMedia, mime, filename)
+                    row.optString("status"), type, hasMedia, mime, filename,
+                    reactions = reactions,
+                    reactionTargetId = row.optString("reaction_target_id"),
+                    reactionTargetVisible = row.optBoolean("reaction_target_visible", false),
+                    contextOnly = row.optBoolean("context_only", false))
             }
         }
 
@@ -399,13 +424,15 @@ class PonteApi(private val session: SecureSession, private val settings: ServerC
         val result = request(messagesPath(conversationId) + "?limit=${LocalMessageCache.PAGE_SIZE}")
         key = stableMessageCacheKey()
         val raw = parseMessages(result.optJSONArray("data") ?: JSONArray())
-        val pageMessages = raw.takeLast(LocalMessageCache.PAGE_SIZE)
+        val contextMessages = raw.filter { it.contextOnly }
+        val normalMessages = raw.filterNot { it.contextOnly }
+        val pageMessages = normalMessages.takeLast(LocalMessageCache.PAGE_SIZE)
         messageCache.save(key, conversationId, pageMessages)
-        val serverHasMore = result.optBoolean("has_more", raw.size > LocalMessageCache.PAGE_SIZE)
+        val serverHasMore = result.optBoolean("has_more", normalMessages.size > LocalMessageCache.PAGE_SIZE)
         messageCache.setHasMore(key, conversationId, serverHasMore)
         val page = messageCache.latest(key, conversationId)
         val pending = messageCache.pending(key, conversationId)
-        MessagePage((page.messages + pending).sortedBy { it.id.toLongOrNull() ?: Long.MAX_VALUE },
+        MessagePage(orderMessages(page.messages + contextMessages + pending),
             serverHasMore || page.hasMore, result.optBoolean("window_open", true))
     }
 
@@ -420,18 +447,21 @@ class PonteApi(private val session: SecureSession, private val settings: ServerC
                 val result = request(path)
                 key = stableMessageCacheKey()
                 val raw = parseMessages(result.optJSONArray("data") ?: JSONArray())
+                val contextMessages = raw.filter { it.contextOnly }
                 val before = beforeId.toLongOrNull() ?: Long.MAX_VALUE
-                val older = raw.filter { (it.id.toLongOrNull() ?: Long.MAX_VALUE) < before }
+                val older = raw.filterNot { it.contextOnly }
+                    .filter { (it.id.toLongOrNull() ?: Long.MAX_VALUE) < before }
                     .sortedBy { it.id.toLongOrNull() ?: Long.MAX_VALUE }
                 if (older.isEmpty()) {
                     messageCache.setHasMore(key, conversationId, false)
-                    return@withContext MessagePage(emptyList(), false)
+                    return@withContext MessagePage(orderMessages(contextMessages), false)
                 }
                 val pageMessages = older.takeLast(LocalMessageCache.PAGE_SIZE)
                 messageCache.save(key, conversationId, pageMessages)
                 val serverHasMore = result.optBoolean("has_more", older.size > LocalMessageCache.PAGE_SIZE)
                 messageCache.setHasMore(key, conversationId, serverHasMore)
-                MessagePage(pageMessages, serverHasMore, result.optBoolean("window_open", true))
+                MessagePage(orderMessages(pageMessages + contextMessages), serverHasMore,
+                    result.optBoolean("window_open", true))
             } catch (e: Exception) {
                 if (cached.messages.isNotEmpty()) MessagePage(cached.messages, cached.hasMore)
                 else throw e
@@ -460,9 +490,11 @@ class PonteApi(private val session: SecureSession, private val settings: ServerC
         key = stableMessageCacheKey()
         val all = parseMessages(result.optJSONArray("data") ?: JSONArray())
         val include = ids.map { it.toString() }.toSet()
-        val changed = all.filter {
-            val id = it.id.toLongOrNull() ?: return@filter false
-            id > after || it.id in include
+        val changed = all.filter { message ->
+            if (message.contextOnly) true else {
+                val id = message.id.toLongOrNull()
+                id != null && (id > after || message.id in include)
+            }
         }
         changed.forEach { message ->
             val localPending = storedPending.firstOrNull { it.serverMessageId == message.id }
@@ -472,7 +504,7 @@ class PonteApi(private val session: SecureSession, private val settings: ServerC
         messageCache.save(key, conversationId, changed.filterNot {
             it.id in allPendingIds && it.status.equals("accepted", ignoreCase = true)
         })
-        MessageSync(changed, result.optBoolean("window_open", true))
+        MessageSync(orderMessages(changed), result.optBoolean("window_open", true))
     }
 
     /** Baixa mídia de uma mensagem pelo endpoint móvel autenticado e guarda no cache privado do app. */

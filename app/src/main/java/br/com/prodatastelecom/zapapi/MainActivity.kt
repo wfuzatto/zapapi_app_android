@@ -553,6 +553,9 @@ private fun ChatScreen(chat: ChatSummary, api: PonteApi, lifecycle: Lifecycle,
     var showTemplate by remember(chat.id) { mutableStateOf(false) }
     var showInfo by remember(chat.id) { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    val visibleMessages = remember(messages) {
+        messages.filterNot { it.type == "reaction" && it.reactionTargetVisible }
+    }
     val latestInboundMessageId = messages.asSequence()
         .filter { it.direction == "inbound" }
         .mapNotNull { it.id.toLongOrNull() }
@@ -590,21 +593,27 @@ private fun ChatScreen(chat: ChatSummary, api: PonteApi, lifecycle: Lifecycle,
                 stateChanged = true
             }
             val existingIndex = merged.indexOfFirst { it.id == remote.id }
+            val remoteForList = if (existingIndex >= 0 && !merged[existingIndex].contextOnly && remote.contextOnly)
+                remote.copy(contextOnly = false) else remote
             if (existingIndex >= 0) {
-                if (merged[existingIndex] != remote) {
-                    merged[existingIndex] = remote
+                if (merged[existingIndex] != remoteForList) {
+                    merged[existingIndex] = remoteForList
                     stateChanged = true
                 }
             } else {
-                merged += remote
+                merged += remoteForList
                 addedNew = true
                 stateChanged = true
             }
         }
         if (!stateChanged) return
-        messages = merged.distinctBy { it.id }
-            .sortedBy { it.id.toLongOrNull() ?: Long.MAX_VALUE }
-        if (atBottom && addedNew) scrollToLatest(messages.size)
+        val ordered = merged.distinctBy { it.id }.sortedWith(
+            compareBy<ChatMessage> { it.contextOnly }
+                .thenBy { it.id.toLongOrNull() ?: Long.MAX_VALUE }
+        )
+        messages = ordered
+        if (atBottom && addedNew)
+            scrollToLatest(ordered.count { it.type != "reaction" || !it.reactionTargetVisible })
     }
 
     LaunchedEffect(chat.id, lifecycle) {
@@ -616,7 +625,7 @@ private fun ChatScreen(chat: ChatSummary, api: PonteApi, lifecycle: Lifecycle,
             hasMoreOlder = cached.hasMore
             if (cached.messages.any { !it.isPending }) {
                 // Put the existing SQLite page on screen at once, before network synchronization.
-                scrollToLatest(cached.messages.size)
+                scrollToLatest(cached.messages.count { it.type != "reaction" || !it.reactionTargetVisible })
                 initialScrollDone = true
             }
         } catch (_: Exception) { }
@@ -632,7 +641,7 @@ private fun ChatScreen(chat: ChatSummary, api: PonteApi, lifecycle: Lifecycle,
                             .sortedBy { it.id.toLongOrNull() ?: Long.MAX_VALUE }
                         hasMoreOlder = page.hasMore
                         page.windowOpen?.let { windowOpen = it }
-                        scrollToLatest(messages.size)
+                        scrollToLatest(visibleMessages.size)
                         initialScrollDone = true
                     } else {
                         val loaded = messages.filterNot { it.isPending }
@@ -647,7 +656,7 @@ private fun ChatScreen(chat: ChatSummary, api: PonteApi, lifecycle: Lifecycle,
                         )
                         sync.windowOpen?.let { windowOpen = it }
                         mergeChangedMessages(sync.messages, atBottom)
-                        if (firstFetch) scrollToLatest(messages.size)
+                        if (firstFetch) scrollToLatest(visibleMessages.size)
                     }
                     firstFetch = false
                     error = null
@@ -737,7 +746,7 @@ private fun ChatScreen(chat: ChatSummary, api: PonteApi, lifecycle: Lifecycle,
                             time = LocalTime.now().toString().take(5), status = "pending", isPending = true
                         )
                         messages = messages + pending
-                        scope.launch { scrollToLatest(messages.size) }
+                        scope.launch { scrollToLatest(visibleMessages.size) }
                         scope.launch {
                             try {
                                 api.cachePendingMessage(chat.id, pending)
@@ -765,7 +774,7 @@ private fun ChatScreen(chat: ChatSummary, api: PonteApi, lifecycle: Lifecycle,
             LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp), state = listState,
                 contentPadding = PaddingValues(vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(messages, key = { it.id }, contentType = {
+                items(visibleMessages, key = { it.id }, contentType = {
                     when { it.isPending -> "pending"; it.hasMedia -> "media"; else -> "text" }
                 }) { message ->
                     ChatMessageBubble(message, api, onUnauthorized)
@@ -787,7 +796,7 @@ private fun ChatScreen(chat: ChatSummary, api: PonteApi, lifecycle: Lifecycle,
             api.attachPendingMessageId(chat.id, pendingId, receipt.id)
             pendingServerIds = pendingServerIds + (pendingId to receipt.id)
             error = null
-            scope.launch { scrollToLatest(messages.size) }
+            scope.launch { scrollToLatest(visibleMessages.size) }
         } catch (e: Exception) {
             try { api.removePendingMessage(chat.id, pendingId) } catch (_: Exception) { }
             messages = messages.filterNot { it.id == pendingId }
@@ -953,6 +962,11 @@ private fun ChatMessageBubble(message: ChatMessage, api: PonteApi, onUnauthorize
                 .clip(RoundedCornerShape(14.dp))
                 .background(if (outbound) LightGreen else Color.White)
                 .padding(horizontal = 12.dp, vertical = 8.dp)) {
+                if (message.contextOnly) {
+                    Text("Mensagem original da reação, fora das mais recentes",
+                        color = Color.Gray, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.height(3.dp))
+                }
                 Text(message.text.trim().ifBlank { "[Mensagem sem texto]" }, color = Ink, fontSize = 15.sp)
                 Row(verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
@@ -965,6 +979,12 @@ private fun ChatMessageBubble(message: ChatMessage, api: PonteApi, onUnauthorize
                             else -> "✓"
                         }, color = if (message.status == "read") Green else Color.Gray, fontSize = 12.sp)
                     }
+                }
+                MessageReactionChips(message.reactions, outbound)
+                if (message.type == "reaction" && message.reactionTargetId.isNotBlank() &&
+                    !message.reactionTargetVisible) {
+                    Text("Mensagem original não encontrada no histórico salvo",
+                        color = Color.Gray, fontSize = 10.sp)
                 }
             }
         }
@@ -1006,6 +1026,11 @@ private fun ChatMessageBubble(message: ChatMessage, api: PonteApi, onUnauthorize
             .clip(RoundedCornerShape(14.dp))
             .background(if (outbound) LightGreen else Color.White)
             .padding(horizontal = 12.dp, vertical = 8.dp)) {
+            if (message.contextOnly) {
+                Text("Mensagem original da reação, fora das mais recentes",
+                    color = Color.Gray, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(3.dp))
+            }
             if (titleAndIcon != null) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(titleAndIcon.first, contentDescription = null, tint = Green,
@@ -1061,6 +1086,35 @@ private fun ChatMessageBubble(message: ChatMessage, api: PonteApi, onUnauthorize
                     }, color = if (message.status == "read") Green else Color.Gray, fontSize = 12.sp)
                 }
             }
+            MessageReactionChips(message.reactions, outbound)
+            if (message.type == "reaction" && message.reactionTargetId.isNotBlank() &&
+                !message.reactionTargetVisible) {
+                Text("Mensagem original não encontrada no histórico salvo",
+                    color = Color.Gray, fontSize = 10.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun MessageReactionChips(reactions: List<MessageReaction>, outbound: Boolean) {
+    if (reactions.isEmpty()) return
+    val total = reactions.sumOf { it.count }
+    Spacer(Modifier.height(4.dp))
+    Row(Modifier.fillMaxWidth(),
+        horizontalArrangement = if (outbound) Arrangement.End else Arrangement.Start,
+        verticalAlignment = Alignment.CenterVertically,
+        ) {
+        reactions.forEach { reaction ->
+            Text(reaction.emoji,
+                modifier = Modifier.clip(RoundedCornerShape(16.dp))
+                    .background(if (reaction.mine) Color(0xFFE0F3E8) else Color(0xFFF5F7F5))
+                    .padding(horizontal = 5.dp, vertical = 2.dp),
+                fontSize = 13.sp)
+        }
+        if (total > 1) {
+            Spacer(Modifier.width(3.dp))
+            Text(total.toString(), color = Color.Gray, fontSize = 10.sp)
         }
     }
 }
