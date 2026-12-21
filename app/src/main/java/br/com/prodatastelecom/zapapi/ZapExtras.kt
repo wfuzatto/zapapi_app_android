@@ -7,6 +7,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -14,6 +15,7 @@ import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -21,6 +23,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 private val ZapGreen=Color(0xFF087B61)
 private val ZapInk=Color(0xFF193D31)
@@ -28,19 +32,60 @@ private val ZapInk=Color(0xFF193D31)
 @Composable
 fun ZapExtras(tab:Int,api:PonteApi,onChat:(ChatSummary)->Unit) {
     var conversations by remember { mutableStateOf<List<ChatSummary>>(emptyList()) }
+    var contactHasMore by remember { mutableStateOf(false) }
+    var contactCursor by remember { mutableStateOf<String?>(null) }
+    var loadingMoreContacts by remember { mutableStateOf(false) }
     var tenantSummary by remember { mutableStateOf<TenantSummary?>(null) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var reloadKey by remember { mutableIntStateOf(0) }
+    val contactsListState = rememberLazyListState()
     LaunchedEffect(tab, reloadKey) {
         error=null
         if (tab == 1 || tab == 3) {
             loading = true
             try {
-                if (tab == 1) conversations=api.conversations()
-                else tenantSummary=api.tenantSummary()
+                if (tab == 1) {
+                    contactHasMore=false
+                    contactCursor=null
+                    val cached=api.cachedConversations("all",20)
+                    conversations=cached
+                    loading=cached.isEmpty()
+                    val page=api.conversationPage("all",20)
+                    conversations=page.conversations
+                    contactCursor=page.nextCursor
+                    contactHasMore=page.hasMore&&!page.nextCursor.isNullOrBlank()
+                    api.cacheLoadedConversations("all",page.conversations,page.conversations.size)
+                } else tenantSummary=api.tenantSummary()
             } catch(e:Exception) { error=e.message ?: "Não foi possível carregar os dados." }
             finally { loading = false }
+        }
+    }
+    val currentContacts by rememberUpdatedState(conversations)
+    val currentContactHasMore by rememberUpdatedState(contactHasMore)
+    val currentContactCursor by rememberUpdatedState(contactCursor)
+    val currentContactLoadingMore by rememberUpdatedState(loadingMoreContacts)
+    LaunchedEffect(tab,reloadKey) {
+        if(tab!=1)return@LaunchedEffect
+        snapshotFlow {
+            val lastVisible=contactsListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1
+            lastVisible>=(contactsListState.layoutInfo.totalItemsCount-5).coerceAtLeast(0)
+        }.distinctUntilChanged().collect { nearEnd ->
+            val cursor=currentContactCursor
+            if(nearEnd&&currentContactHasMore&&!currentContactLoadingMore&&!cursor.isNullOrBlank()) {
+                loadingMoreContacts=true
+                try {
+                    val page=api.conversationPage("all",20,cursor)
+                    val loaded=(currentContacts+page.conversations).distinctBy { it.id }
+                    conversations=loaded
+                    contactCursor=page.nextCursor
+                    contactHasMore=page.hasMore&&!page.nextCursor.isNullOrBlank()
+                    if(page.conversations.isNotEmpty())
+                        api.cacheLoadedConversations("all",loaded,loaded.size)
+                } catch(e:Exception) {
+                    error=e.message ?: "Não foi possível carregar mais contatos."
+                } finally { loadingMoreContacts=false }
+            }
         }
     }
     Column(Modifier.fillMaxSize().background(Color(0xFFF6FAF7)).padding(16.dp)) {
@@ -53,7 +98,7 @@ fun ZapExtras(tab:Int,api:PonteApi,onChat:(ChatSummary)->Unit) {
                 Spacer(Modifier.height(14.dp))
                 if(!loading && error==null && conversations.isEmpty())
                     EmptyZap("Nenhum contato","As conversas recebidas aparecerão aqui.")
-                LazyColumn {
+                LazyColumn(state=contactsListState) {
                     items(conversations,key={it.id}) { item ->
                         Row(Modifier.fillMaxWidth().clickable { onChat(item) }
                             .padding(vertical=13.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -66,6 +111,11 @@ fun ZapExtras(tab:Int,api:PonteApi,onChat:(ChatSummary)->Unit) {
                             Icon(Icons.Default.ChevronRight,null,tint=Color.Gray)
                         }
                         HorizontalDivider(color=Color(0xFFE3ECE7))
+                    }
+                    if(loadingMoreContacts) {
+                        item(key="contact-page-loading") {
+                            LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical=10.dp))
+                        }
                     }
                 }
             }
