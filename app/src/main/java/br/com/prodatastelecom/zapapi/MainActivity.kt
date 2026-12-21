@@ -83,6 +83,7 @@ private val Green = Color(0xFF087F68)
 private val LightGreen = Color(0xFFE7F6EE)
 private val ChatBackground = Color(0xFFF5F6F2)
 private val Ink = Color(0xFF132722)
+private const val CONVERSATION_PAGE_SIZE = 20
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -224,7 +225,10 @@ private fun HomeScreen(api: PonteApi, refreshKey: Int, lifecycle: Lifecycle,
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var search by remember { mutableStateOf("") }
-    var visibleLimit by remember { mutableIntStateOf(50) }
+    var hasMoreConversations by remember { mutableStateOf(false) }
+    var nextConversationCursor by remember { mutableStateOf<String?>(null) }
+    var loadingMoreConversations by remember { mutableStateOf(false) }
+    var loadedAdditionalPage by remember { mutableStateOf(false) }
     var newChat by remember { mutableStateOf(false) }
     var newPhone by remember { mutableStateOf("") }
     var creating by remember { mutableStateOf(false) }
@@ -233,22 +237,40 @@ private fun HomeScreen(api: PonteApi, refreshKey: Int, lifecycle: Lifecycle,
     var contextChat by remember { mutableStateOf<ChatSummary?>(null) }
     var renameChat by remember { mutableStateOf<ChatSummary?>(null) }
     var renameValue by remember { mutableStateOf("") }
-    val currentLoadedLimit by rememberUpdatedState(visibleLimit)
     val listState = rememberLazyListState()
-    LaunchedEffect(refreshKey, lifecycle, conversationFilter) {
+    LaunchedEffect(refreshKey, lifecycle, conversationFilter, search) {
         error = null
-        visibleLimit = 50
+        hasMoreConversations = false
+        nextConversationCursor = null
+        loadingMoreConversations = false
+        loadedAdditionalPage = false
         try {
-            val cachedChats = api.cachedConversations(conversationFilter.apiStatus, 50)
+            val cachedChats = if (search.isBlank())
+                api.cachedConversations(conversationFilter.apiStatus, CONVERSATION_PAGE_SIZE)
+            else emptyList()
             chats = cachedChats
             loading = cachedChats.isEmpty()
         } catch (_: Exception) { }
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (isActive) {
                 try {
-                    val refreshedChats = api.conversations(conversationFilter.apiStatus, currentLoadedLimit)
-                    PonteMessagingService.reconcileReadCursors(context, refreshedChats)
+                    val page = api.conversationPage(
+                        status = conversationFilter.apiStatus,
+                        limit = CONVERSATION_PAGE_SIZE,
+                        query = search
+                    )
+                    PonteMessagingService.reconcileReadCursors(context, page.conversations)
+                    val oldCursor = nextConversationCursor
+                    val retainedOlder = if (search.isBlank() && loadedAdditionalPage)
+                        chats.drop(CONVERSATION_PAGE_SIZE) else emptyList()
+                    val refreshedChats = (page.conversations + retainedOlder).distinctBy { it.id }
                     if (refreshedChats != chats) chats = refreshedChats
+                    if (!loadedAdditionalPage) nextConversationCursor = page.nextCursor
+                    hasMoreConversations = if (loadedAdditionalPage) !oldCursor.isNullOrBlank()
+                        else page.hasMore && !page.nextCursor.isNullOrBlank()
+                    if (search.isBlank()) {
+                        api.cacheLoadedConversations(conversationFilter.apiStatus, refreshedChats, refreshedChats.size)
+                    }
                     error = null
                 } catch (e: ApiException) {
                     if (e.httpStatus == 401) { onUnauthorized(); return@repeatOnLifecycle }
@@ -259,16 +281,42 @@ private fun HomeScreen(api: PonteApi, refreshKey: Int, lifecycle: Lifecycle,
             }
         }
     }
-    LaunchedEffect(listState, chats.size, visibleLimit, search) {
+    val currentChats by rememberUpdatedState(chats)
+    val currentHasMore by rememberUpdatedState(hasMoreConversations)
+    val currentCursor by rememberUpdatedState(nextConversationCursor)
+    val currentLoadingMore by rememberUpdatedState(loadingMoreConversations)
+    LaunchedEffect(listState, search, conversationFilter) {
         snapshotFlow {
             val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
             lastVisible >= (listState.layoutInfo.totalItemsCount - 5).coerceAtLeast(0)
         }.distinctUntilChanged().collect { nearEnd ->
-            if (nearEnd && visibleLimit < chats.size) {
-                val nextLimit = (visibleLimit + 50).coerceAtMost(chats.size)
-                visibleLimit = nextLimit
-                runCatching {
-                    api.cacheLoadedConversations(conversationFilter.apiStatus, chats, nextLimit)
+            val cursor = currentCursor
+            if (nearEnd && currentHasMore && !currentLoadingMore && !cursor.isNullOrBlank()) {
+                loadingMoreConversations = true
+                try {
+                    val page = api.conversationPage(
+                        status = conversationFilter.apiStatus,
+                        limit = CONVERSATION_PAGE_SIZE,
+                        cursor = cursor,
+                        query = search
+                    )
+                    if (page.conversations.isNotEmpty()) {
+                        chats = (currentChats + page.conversations).distinctBy { it.id }
+                        loadedAdditionalPage = true
+                    }
+                    nextConversationCursor = page.nextCursor
+                    hasMoreConversations = page.hasMore && !page.nextCursor.isNullOrBlank()
+                    if (search.isBlank()) {
+                        val loadedChats = (currentChats + page.conversations).distinctBy { it.id }
+                        api.cacheLoadedConversations(conversationFilter.apiStatus, loadedChats, loadedChats.size)
+                    }
+                } catch (e: ApiException) {
+                    if (e.httpStatus == 401) onUnauthorized()
+                    else error = e.message
+                } catch (e: Exception) {
+                    error = e.message
+                } finally {
+                    loadingMoreConversations = false
                 }
             }
         }
@@ -330,7 +378,7 @@ private fun HomeScreen(api: PonteApi, refreshKey: Int, lifecycle: Lifecycle,
             if (loading) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             } else {
-                val shown = chats.take(visibleLimit).filter {
+                val shown = chats.filter {
                     (it.name.contains(search, ignoreCase = true) || it.phone.contains(search))
                 }
                 if (shown.isEmpty() && error == null) {
@@ -405,6 +453,11 @@ private fun HomeScreen(api: PonteApi, refreshKey: Int, lifecycle: Lifecycle,
                                 }
                             }
                             HorizontalDivider(thickness = 0.5.dp, color = Color(0xFFEDEDEC))
+                        }
+                        if (loadingMoreConversations) {
+                            item(key = "conversation-page-loading") {
+                                LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp))
+                            }
                         }
                     }
                 }

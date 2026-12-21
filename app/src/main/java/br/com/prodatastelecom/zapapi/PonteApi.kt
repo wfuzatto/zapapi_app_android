@@ -62,6 +62,11 @@ data class MessagePage(
     val hasMore: Boolean,
     val windowOpen: Boolean? = null
 )
+data class ConversationPage(
+    val conversations: List<ChatSummary>,
+    val hasMore: Boolean,
+    val nextCursor: String?
+)
 data class MessageSync(val messages: List<ChatMessage>, val windowOpen: Boolean?)
 data class MessageSendReceipt(val id: String, val status: String)
 data class MessageTemplate(
@@ -267,15 +272,28 @@ class PonteApi(private val session: SecureSession, private val settings: ServerC
         )
     }
 
-    suspend fun cachedConversations(status: String = "all", loadedLimit: Int = 50): List<ChatSummary> = withContext(Dispatchers.IO) {
+    suspend fun cachedConversations(status: String = "all", loadedLimit: Int = 20): List<ChatSummary> = withContext(Dispatchers.IO) {
         messageCache.conversations(conversationCacheKey(messageCacheKey(), status)).take(loadedLimit.coerceAtLeast(0))
     }
 
-    suspend fun conversations(status: String = "all", loadedLimit: Int = 50): List<ChatSummary> = withContext(Dispatchers.IO) {
+    suspend fun conversationPage(
+        status: String = "all",
+        limit: Int = 20,
+        cursor: String? = null,
+        query: String = ""
+    ): ConversationPage {
         val safeStatus = status.takeIf { it in setOf("open", "unread", "closed", "archived", "all") }
             ?: throw ApiException(400, "Filtro de conversas inválido.")
-        val path = settings.load().conversationsPath + "?status=" + safeStatus
-        val items = request(path).optJSONArray("data") ?: JSONArray()
+        if (limit !in 1..120) throw ApiException(400, "Tamanho de página inválido.")
+        val search = query.trim().take(120)
+        val queryString = buildList {
+            add("status=$safeStatus")
+            add("limit=$limit")
+            if (!cursor.isNullOrBlank()) add("cursor=" + URLEncoder.encode(cursor, "UTF-8"))
+            if (search.isNotBlank()) add("q=" + URLEncoder.encode(search, "UTF-8"))
+        }.joinToString("&")
+        val result = request(settings.load().conversationsPath + "?" + queryString)
+        val items = result.optJSONArray("data") ?: JSONArray()
         val conversations = (0 until items.length()).mapNotNull { i ->
             val row = items.optJSONObject(i) ?: return@mapNotNull null
             val unreadCount = row.optInt("unread_count", row.optInt("unread_count_total", 0))
@@ -289,8 +307,27 @@ class PonteApi(private val session: SecureSession, private val settings: ServerC
                 row.optBoolean("archived") || row.optString("bucket") == "archived",
                 row.optBoolean("pinned"))
         }.filter { it.id.isNotBlank() }
-        messageCache.saveConversations(conversationCacheKey(stableMessageCacheKey(), safeStatus),
-            conversations.take(loadedLimit.coerceAtLeast(0)))
+        val nextCursor = result.opt("next_cursor") as? String
+        return ConversationPage(conversations, result.optBoolean("has_more", false), nextCursor)
+    }
+
+    suspend fun conversations(status: String = "all", loadedLimit: Int = 120): List<ChatSummary> = withContext(Dispatchers.IO) {
+        val safeStatus = status.takeIf { it in setOf("open", "unread", "closed", "archived", "all") }
+            ?: throw ApiException(400, "Filtro de conversas inválido.")
+        val targetCount = loadedLimit.coerceIn(0, 600)
+        val collected = mutableListOf<ChatSummary>()
+        var cursor: String? = null
+        var hasMore = targetCount > 0
+        while (hasMore && collected.size < targetCount) {
+            val pageSize = (targetCount - collected.size).coerceAtMost(50)
+            val page = conversationPage(safeStatus, pageSize, cursor)
+            if (page.conversations.isEmpty()) break
+            collected += page.conversations
+            hasMore = page.hasMore && !page.nextCursor.isNullOrBlank()
+            cursor = page.nextCursor
+        }
+        val conversations = collected.distinctBy { it.id }
+        messageCache.saveConversations(conversationCacheKey(stableMessageCacheKey(), safeStatus), conversations)
         conversations
     }
 
