@@ -36,6 +36,8 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,8 +88,11 @@ private val Ink = Color(0xFF132722)
 private const val CONVERSATION_PAGE_SIZE = 20
 
 class MainActivity : ComponentActivity() {
+    private var notificationIntent by mutableStateOf<Intent?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        notificationIntent = intent.takeIf { it.hasExtra("conversation_id") }
         // Android 15 draws edge-to-edge for targetSdk 35. Keep content inside
         // the system bars and let Compose handle the IME insets per screen.
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -108,6 +113,12 @@ class MainActivity : ComponentActivity() {
             var activeChat by remember { mutableStateOf<ChatSummary?>(null) }
             var selectedConversationFilter by rememberSaveable { mutableStateOf(ConversationFilter.OPEN) }
             var refreshKey by remember { mutableIntStateOf(0) }
+            val pendingNotificationIntent = notificationIntent
+            LaunchedEffect(pendingNotificationIntent, isLoggedIn) {
+                if (!isLoggedIn || pendingNotificationIntent == null) return@LaunchedEffect
+                activeChat = chatFromNotification(pendingNotificationIntent)
+                notificationIntent = null
+            }
             val notificationPermission = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestPermission()
             ) { }
@@ -154,6 +165,24 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.hasExtra("conversation_id")) notificationIntent = intent
+    }
+
+    private fun chatFromNotification(intent: Intent): ChatSummary? {
+        val id = intent.getStringExtra("conversation_id")?.trim().orEmpty()
+        if (!Regex("^[1-9][0-9]{0,19}-[0-9]{7,20}$").matches(id)) return null
+        val phone = id.substringAfter('-')
+        val name = intent.getStringExtra("conversation_sender")?.trim()
+            ?.takeIf { it.isNotBlank() && it != "ZapApi" } ?: phone
+        val preview = intent.getStringExtra("conversation_preview")?.trim().orEmpty()
+        // Até a API confirmar a janela, mantenha o envio livre fechado. O ChatScreen
+        // atualiza este estado logo após carregar as mensagens da conversa.
+        return ChatSummary(id, name, phone, preview, "", unread = 0, windowOpen = false)
     }
 }
 
