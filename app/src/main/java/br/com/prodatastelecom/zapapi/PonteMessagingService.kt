@@ -65,7 +65,7 @@ class PonteMessagingService : FirebaseMessagingService() {
             putExtra("conversation_sender", sender)
             putExtra("conversation_preview", preview)
             // A unique data URI keeps each conversation's PendingIntent distinct.
-            data = Uri.parse("zapapi://conversation/" + Uri.encode(conversationId))
+            setData(Uri.parse("zapapi://conversation/" + Uri.encode(conversationId)))
         }
         val pendingIntent = PendingIntent.getActivity(this, tag.hashCode(), intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
