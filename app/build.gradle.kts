@@ -14,7 +14,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = 38
-        versionName = "1.2.15"
+        versionName = "1.2.15" // As notificações abrem diretamente a conversa correspondente.
         buildConfigField("String", "PLATFORM_BASE_URL", "\"https://zapapi.inf.br\"")
     }
     buildFeatures { compose = true; buildConfig = true }
