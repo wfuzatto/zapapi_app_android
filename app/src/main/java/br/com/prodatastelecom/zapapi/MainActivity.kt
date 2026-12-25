@@ -650,9 +650,11 @@ private fun ChatScreen(chat: ChatSummary, api: PonteApi, lifecycle: Lifecycle,
         var stateChanged = false
         var addedNew = false
         changed.forEach { remote ->
-            val pendingLocalId = pendingByServerId[remote.id]
+            val pendingLocalId = pendingByServerId.entries.firstOrNull { (_, serverId) ->
+                serverId == remote.id ||
+                    (remote.serverMessageId.isNotBlank() && serverId == remote.serverMessageId)
+            }?.key
             if (pendingLocalId != null) {
-                if (remote.status.equals("accepted", ignoreCase = true)) return@forEach
                 merged.removeAll { it.id == pendingLocalId }
                 pendingServerIds = pendingServerIds - pendingLocalId
                 stateChanged = true
