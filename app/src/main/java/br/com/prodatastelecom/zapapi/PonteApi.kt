@@ -397,8 +397,28 @@ class PonteApi(private val session: SecureSession, private val settings: ServerC
     suspend fun cachedLatestMessages(conversationId: String): MessagePage = withContext(Dispatchers.IO) {
         val key = messageCacheKey()
         val page = messageCache.latest(key, conversationId)
-        val pending = messageCache.pending(key, conversationId)
+        val pending = reconcilePendingCache(key, conversationId, page.messages,
+            messageCache.pending(key, conversationId))
         MessagePage(orderMessages(page.messages + pending), page.hasMore)
+    }
+
+    private fun pendingMatchesRemote(pending: ChatMessage, remote: ChatMessage): Boolean =
+        pending.isPending && pending.direction == "outbound" && remote.direction == "outbound" &&
+            pending.serverMessageId.isNotBlank() &&
+            (pending.serverMessageId == remote.id || pending.serverMessageId == remote.serverMessageId)
+
+    private fun reconcilePendingCache(
+        accountKey: String,
+        conversationId: String,
+        remoteMessages: List<ChatMessage>,
+        pendingMessages: List<ChatMessage>
+    ): List<ChatMessage> {
+        val resolved = pendingMessages.filter { pending ->
+            remoteMessages.any { remote -> pendingMatchesRemote(pending, remote) }
+        }
+        resolved.forEach { messageCache.removePending(accountKey, conversationId, it.id) }
+        val resolvedIds = resolved.mapTo(mutableSetOf()) { it.id }
+        return pendingMessages.filterNot { it.id in resolvedIds }
     }
 
     suspend fun cachePendingMessage(conversationId: String, message: ChatMessage) = withContext(Dispatchers.IO) {
@@ -496,7 +516,8 @@ class PonteApi(private val session: SecureSession, private val settings: ServerC
         val serverHasMore = result.optBoolean("has_more", normalMessages.size > LocalMessageCache.PAGE_SIZE)
         messageCache.setHasMore(key, conversationId, serverHasMore)
         val page = messageCache.latest(key, conversationId)
-        val pending = messageCache.pending(key, conversationId)
+        val pending = reconcilePendingCache(key, conversationId, page.messages + contextMessages,
+            messageCache.pending(key, conversationId))
         MessagePage(orderMessages(page.messages + contextMessages + pending),
             serverHasMore || page.hasMore, result.optBoolean("window_open", true))
     }
@@ -545,31 +566,34 @@ class PonteApi(private val session: SecureSession, private val settings: ServerC
         val after = afterId.toLongOrNull() ?: 0L
         val storedPending = messageCache.pending(key, conversationId)
         val allPendingIds = pendingIds + storedPending.map { it.serverMessageId }.filter { it.isNotBlank() }
+        val pendingWhatsAppIds = allPendingIds.asSequence()
+            .filter { it.isNotBlank() && it.toLongOrNull() == null }
+            .distinct().take(50).toList()
+        val numericBudget = (50 - pendingWhatsAppIds.size).coerceAtLeast(0)
         val ids = allPendingIds.asSequence().mapNotNull { it.toLongOrNull() }
             .plus(statusIds.asSequence().mapNotNull { it.toLongOrNull() })
-            .distinct().take(50).toList()
+            .distinct().take(numericBudget).toList()
+        val includedWhatsAppIds = pendingWhatsAppIds.take((50 - ids.size).coerceAtLeast(0))
         val query = buildString {
             append("?after_id=").append(after)
             if (ids.isNotEmpty()) append("&ids=").append(ids.joinToString(","))
+            if (includedWhatsAppIds.isNotEmpty())
+                append("&wamids=").append(URLEncoder.encode(includedWhatsAppIds.joinToString(","), "UTF-8"))
         }
         val result = request(messagesPath(conversationId) + query)
         key = stableMessageCacheKey()
         val all = parseMessages(result.optJSONArray("data") ?: JSONArray())
         val include = ids.map { it.toString() }.toSet()
+        val includeWhatsAppIds = includedWhatsAppIds.toSet()
         val changed = all.filter { message ->
             if (message.contextOnly) true else {
                 val id = message.id.toLongOrNull()
-                id != null && (id > after || message.id in include)
+                id != null && (id > after || message.id in include ||
+                    message.serverMessageId in includeWhatsAppIds)
             }
         }
-        changed.forEach { message ->
-            val localPending = storedPending.firstOrNull { it.serverMessageId == message.id }
-            if (localPending != null && !message.status.equals("accepted", ignoreCase = true))
-                messageCache.removePending(key, conversationId, localPending.id)
-        }
-        messageCache.save(key, conversationId, changed.filterNot {
-            it.id in allPendingIds && it.status.equals("accepted", ignoreCase = true)
-        })
+        reconcilePendingCache(key, conversationId, changed, storedPending)
+        messageCache.save(key, conversationId, changed)
         MessageSync(orderMessages(changed), result.optBoolean("window_open", true))
     }
 
